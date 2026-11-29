@@ -2,12 +2,13 @@
 // the overlay layer, in the regions docs/DESIGN.md fixes. Owner: the shell
 // agent. Features are slotted in by their exported components; the shell
 // decides only where each sits and when it shows.
-import { cleanup, createMotion, effect, signal, untracked, View, windowSize, type KeyEvent } from "nsh";
+import { cleanup, effect, signal, untracked, View, windowSize, type KeyEvent } from "nsh";
 import { currentWindow } from "nsh/desktop";
 import { dismissInbox, presentInbox } from "./dropDown";
 import { openingMode } from "./launchSource";
 import { isDefaultMailClient } from "../features/settings/sections";
 import { loadAccounts } from "../app/bootstrap";
+import { rememberMailboxChoice } from "../features/mailbox/remember";
 import { persistPrefs, prefs } from "../app/prefs";
 import { app } from "../app/store";
 import { AccountSetup, startAccounts } from "../features/accounts";
@@ -25,7 +26,7 @@ import { ConfirmHost, cx, FILL, SplitPane, SplitPanel, toast, Toaster, uiScale }
 import { Header } from "./Header";
 import { migrateLegacyMailClient, startLaunchLinks } from "./launch";
 import { bodyFor, LIST, listWidthFor, modeFor, SIDEBAR, sidebarVisible, sidebarWidthFor, type BodyState } from "./layout";
-import { animateNextLayout, slideIn } from "./motion";
+import { animateNextLayout } from "./motion";
 import { ShortcutHelp } from "./ShortcutHelp";
 import { hidesOnClose } from "./windowFocus";
 import { StatusBar } from "./StatusBar";
@@ -45,6 +46,7 @@ export interface ShellProps {
 export function Shell(props: ShellProps) {
   persistPrefs();
   useKeyRouter();
+  rememberMailboxChoice();
   void loadAccounts();
   // Stored settings (appearance, undo window, list paging) apply from the
   // start, not from the first visit to Settings; both calls are idempotent.
@@ -124,7 +126,7 @@ export function Shell(props: ShellProps) {
       }}
     >
       <If when={!app.composing()}>
-        <Header mode={mode()} sidebarToggle={sidebarVisible(state())} canQuit={props.canQuit === true} onQuit={() => props.onQuit?.()} />
+        <Header mode={mode()} canQuit={props.canQuit === true} onQuit={() => props.onQuit?.()} />
       </If>
       <View class="flex-1 flex-row">
         <View class="flex-1">
@@ -155,7 +157,7 @@ export function Shell(props: ShellProps) {
                 {/* The column sits on the muted well (v2 Materials); its one
                     hairline is the split's separator, owned here. */}
                 <View class={cx("flex-1", FILL.inset)}>
-                  <MailboxSidebar />
+                  <MailboxSidebar switcher={sidebarVisible(state())} />
                 </View>
               </SplitPanel>
               <SplitPanel testID="main-pane">
@@ -170,7 +172,7 @@ export function Shell(props: ShellProps) {
           <AssistantDock />
         </View>
       </View>
-      <StatusBar mode={mode()} />
+      <StatusBar mode={mode()} sidebarToggle={sidebarVisible(state())} />
       <ShortcutHelp />
       {/* Reminders, the event composer and delete confirm, on every page. */}
       <CalendarService />
@@ -182,22 +184,9 @@ export function Shell(props: ShellProps) {
 }
 
 /** The list and the reader: side by side with a stored split, or in compact
- * mode one at a time, the reader sliding over from the right. */
+ * mode one at a time. */
 function MailPanes(props: { compact: boolean }) {
   const width = signal(0);
-  const readerMotion = createMotion();
-  const listMotion = createMotion();
-  let wasOpen = app.readerOpen();
-  effect(() => {
-    const open = app.readerOpen();
-    const compact = props.compact;
-    untracked(() => {
-      if (compact && open !== wasOpen) {
-        void (open ? readerMotion : listMotion).play(slideIn(open));
-      }
-      wasOpen = open;
-    });
-  });
   const listShown = () => !(props.compact && app.readerOpen());
   const readerShown = () => !props.compact || app.readerOpen();
   return (
@@ -216,7 +205,7 @@ function MailPanes(props: { compact: boolean }) {
           size={props.compact ? null : listWidthFor(prefs.listWidth(), width(), uiScale())}
           minSize={LIST.min * uiScale()}
         >
-          <View class="flex-1" style={listMotion.style}>
+          <View class="flex-1">
             {/* No sidebar in compact mode: the mailboxes ride above the list. */}
             <If when={props.compact}>
               <MailboxTabs />
@@ -225,7 +214,7 @@ function MailPanes(props: { compact: boolean }) {
           </View>
         </SplitPanel>
         <SplitPanel testID="reader-pane" visible={readerShown()} minSize={LIST.readerMin * uiScale()}>
-          <View class="flex-1" style={readerMotion.style}>
+          <View class="flex-1">
             {/* One column: the reader's Back bar does what Escape does here,
                 one step back off the reader to the list. */}
             <Reader onBack={props.compact ? () => app.back() : undefined} />

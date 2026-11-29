@@ -52,7 +52,7 @@ v1 was too compact. Spacing follows a 4/8 scale with these defaults at base 14:
 - Pane padding 16–24; settings content `px-6`, with sections 24 apart.
 - Settings rows min 44 tall, title + description left, control right, a hairline under
   each row.
-- List rows 72 (three lines with 6 between). Sidebar rows 32, with 12 inset.
+- List rows: 16 from every edge to the text (three lines with 6 between), so neighbouring messages read apart: 96 with a snippet, 74 without (no blank line is kept). Sidebar rows 32, with 12 inset.
 - Toolbar and header 44. Status line 28.
 - Control height 30 (small 26), horizontal padding 12. Menus: rows 30, padding 4, separators
   with 4 above and below.
@@ -87,11 +87,17 @@ v1 was too compact. Spacing follows a 4/8 scale with these defaults at base 14:
 - **Steppers**: − value + inside one border.
 - **Key caps**: mono caption on `surface-raised`, 1px border, 20 tall, min 20 wide. Use them
   in the status line hints, the shortcut sheet, menus and tooltips. The status line's caps
-  are compact (`Kbd size="compact"`): 11pt on a 16 tall, min 16 wide cap, so they sit
-  inside the 28 tall line with room above and below.
+  are compact (`Kbd size="compact"`): a quiet badge, 10pt muted mono on a 14 tall,
+  min 14 wide cap, so they sit inside the 28 tall line with room above and below. The sidebar's held-Ctrl digits use
+  the same compact cap, so they stay quiet on a selected row.
 - **Status line**: 28 tall on `muted`.
-  - At the left, a filled primary pill naming the current place (`INBOX`, `COMPOSE`,
-    `SETTINGS`, `CALENDAR`), then the account.
+  - At the left, the sidebar toggle: a 20pt borderless `StatusButton` (14pt glyph, a fill
+    on hover), so it sits inside the line with 4pt clear above and below instead of
+    meeting the window's edge; its glyph lines up with the sidebar's icons. Then the
+    ticked count and what is in flight. The place and the address are not repeated here:
+    the sidebar shows both. Where no sidebar shows (a narrow window, compose, setup,
+    settings), the line names the address as a 20pt text `StatusButton` that opens the
+    account switcher above it, lined up with its start.
   - At the right, key hints as key caps plus words.
 - **Buttons**: primary is filled primary with on-primary text. Secondary is a bordered
   control. Ghost is text that fills `surface-raised` on hover. Danger is danger text, filled
@@ -102,8 +108,9 @@ v1 was too compact. Spacing follows a 4/8 scale with these defaults at base 14:
   selection: in navigation lists the keyboard moves the selection itself (roving focus), so a
   ring sits on a different item from the selection only while Tab is in transit.
 - **One control per command**: a command has one visible home (plus its shortcut and menu
-  entry). No duplicate toggles in two regions (e.g. the sidebar toggle lives in the header
-  only; the status line shows no button for it).
+  entry). No duplicate toggles in two regions (e.g. the sidebar toggle lives at the status
+  line's leading corner only; the header shows no button for it), and no fact shown twice
+  (the address is the sidebar footer's, so the status line does not repeat it).
 - **Rows keep stable lanes** (Design Guides, "Alignment details"): trailing metadata (time,
   counts) ends on the pane's trailing spine; counts align to one trailing lane across all
   sidebar rows; a disclosure chevron sits in a leading slot, not after the count; names take
@@ -271,7 +278,7 @@ Keyboard movement reveals the cursor with the smallest necessary scroll. It does
 
 ### NSH message list
 
-The NSH list is a virtualized `List` keyed by message id (`src/features/list/`). Cells are recycled, so a row keeps no state of its own: hover, cursor, selection and checks are read from `app` and the list store by id. Rows are ui's `ListRow` with `fixedHeight`: 72pt at base size 14, three lines 6 apart, scaled with Omarchy's base size. An empty snippet keeps its line, so the virtual layout never re-measures. Times and thread counts are mono (`TEXT.mono`); sender, subject and snippet are sans. As in Qt's MessageRow, the reader's row, the keyboard cursor, checked rows and the menu's row share one selected look: the `selection` fill with stronger text, and no left bar (v2). Hover is `surface-raised`, and selected wins over hover. Quick actions (archive, trash, star) appear on hover, cursor, selection or open menu, overlaying the trailing metadata; each is also in the row menu and the keymap. The batch bar is ui's 44pt `ActionBar`, and a load error with rows still shown is a danger `Notice` with Retry.
+The NSH list is a virtualized `List` keyed by message id (`src/features/list/`). Cells are recycled, so a row keeps no state of its own: hover, cursor, selection and checks are read from `app` and the list store by id. Rows are ui's `ListRow` with `fixedHeight`: 96pt at base size 14 with a snippet and 74pt without (no empty line is kept; the cursor's reveal sums the rows' own heights), three lines 6 apart, scaled with Omarchy's base size, with the text 16pt in from every edge, the unread dot centred in the leading 16 (as far from the edge as from the text). The list and the sidebar start their first rows right under the header, with no gap, and keep 8pt below their last (`pb-2`); the loading skeleton has the same rows and insets. A row's height follows from whether it has a snippet, so the virtual layout knows every row's size without measuring. Times and thread counts are mono (`TEXT.mono`); sender, subject and snippet are sans. As in Qt's MessageRow, the reader's row, the keyboard cursor, checked rows and the menu's row share one selected look: the `selection` fill with stronger text, and no left bar (v2). Hover is `surface-raised`, and selected wins over hover. Quick actions (archive, trash, star) appear on hover, cursor, selection or open menu, overlaying the trailing metadata as compact 20pt squares with 14pt glyphs, centred on the whole row as a hover toolbar while the title line gives them its end, so a long subject elides before the glyphs; each is also in the row menu and the keymap. The batch bar is ui's 44pt `ActionBar`, and a load error with rows still shown is a danger `Notice` with Retry.
 
 Motion inventory (tokens from `src/ui/motion.ts`; every line falls back to an instant change under reduced motion):
 
@@ -283,10 +290,10 @@ Motion inventory (tokens from `src/ui/motion.ts`; every line falls back to an in
 | Quick action press | Press scale from the `ui` `IconButton` | `SCALE.press` |
 | Star toggles | Glyph swap (star outline / filled) with color transition | `DURATION.fast` |
 | Unread changes (mark read / unread) | Dot fades, subject weight swaps | `DURATION.fast` |
-| Rows removed by archive, trash, spam, move | `LayoutAnimation.configureNext` before the optimistic edit: rows below close the gap, removed row fades | `DURATION.normal`, `easeOut` |
-| Failed action restores rows / undo | `LayoutAnimation` insert: rows open space, restored row fades in | `DURATION.normal` |
-| A new view lists for the first time | Entry wave: the first 10 rows fade and rise once (`createMotion`), 40 ms apart; never on reloads or paging | `DURATION.normal`, `DISTANCE.toast` / 2 |
-| Initial loading | Skeleton rows pulse (opacity 0.45 to 1, 900 ms), then the list replaces them | pulse only; no motion under reduced motion |
+| Rows removed by archive, trash, spam, move | Apply the optimistic edit immediately | — |
+| Failed action restores rows / undo | Restore rows immediately | — |
+| A mailbox, group or search changes | Rows and empty states appear as soon as they are ready | — |
+| Initial loading | Static skeleton rows until the list is ready | — |
 | Keyboard cursor leaves the viewport | `scrollToIndex` with the smallest scroll (`viewPosition` 0 or 1), animated | platform scroll |
 | Load more footer | Button label swaps to a spinner icon while loading | `DURATION.fast` |
 | Context menu opens / closes | The `ui` `ContextMenu` popup motion (grows from the pointer) | `ui` menu tokens |
@@ -341,8 +348,8 @@ Motion inventory (tokens from `src/ui/motion.ts`). Under reduced motion, every l
 
 | State change | Tool | Tokens | Reduced motion |
 | --- | --- | --- | --- |
-| A message opens (or the next one replaces it) | The page rises a few points and fades in (`createMotion().play(enterRise(4))`); the scroll returns to the top at once | `DURATION.normal`, `EASING.enter` | appears at once |
-| Message loading | `ReaderSkeleton` bars pulse, then the body replaces them; header first when the list already knows the row | `PULSE_MS` | no pulse |
+| A message opens (or the next one replaces it) | The content or its static loading placeholder appears at once and scroll returns to the top | — | same |
+| Message loading | Static `ReaderSkeleton` bars until the body is ready. Show the header first when the list already knows the row | — | same |
 | A notice appears or goes (blocked images, heavy, unsubscribe done) | ui's titled `Notice` rises in (`enterRise()`) in a `NoticeStack` keyed by id, so the others stay still | `DURATION.normal`, `EASING.enter` | appears at once |
 | Unsubscribe in flight | The notice's action swaps to its busy label ("Unsubscribing...") in place | the component's own | the same |
 | Images arrive after "Show images" | Repaints batched on a backing-off timer (100 ms doubling to 3 s), not one per picture; a "Loading images..." notice while the queue runs | — | the same |
@@ -527,11 +534,12 @@ A design that cannot answer these questions is not ready to become a reusable pr
 ## NSH shell
 
 The NSH window (`src/shell/`) keeps the regions above: a header (`TitleBar`,
-44 tall, with the menu, the sidebar toggle, the centred search field, Check
-mail and Compose), the body, the status line (28 tall on `muted`: a primary
-`StatusPill` naming the place, INBOX or the mailbox's name, COMPOSE,
-SETTINGS, SETUP, CALENDAR, then the account, the ticked count and activity;
-key hints as `Kbd` caps at the right), and the overlay layer (the shortcut
+44 tall, with the menu, the centred search field, Check mail and Compose), the
+body, the status line (28 tall on `muted`: at the left the sidebar toggle, a
+20pt borderless `StatusButton` with its glyph on the sidebar icons' line, or,
+with no sidebar, the address opening the account switcher; then the ticked count
+and activity; key hints as compact `Kbd` caps 12pt in at the
+right), and the overlay layer (the shortcut
 sheet, toasts, the `ConfirmHost` where ui `confirm()` asks). The body follows
 `src/shell/layout.ts`: wide from 1000 points of mail area (the window less the
 assistant dock), compact below 760, medium between; the breakpoints and the
@@ -558,9 +566,9 @@ header pass.
 
 | Change | Tool | Tokens | Reduced motion |
 | --- | --- | --- | --- |
-| Hover and press on header, status-line and menu controls; the place pill's words change with the page | ui controls' own state transitions; the pill swaps its words at once (the page change carries the motion) | `DURATION.fast`, `SCALE.press` | colors change at once, no scale |
-| Sidebar folds to its rail or opens (`[`, the header toggle, the app menu) | `LayoutAnimation.configureNext` before the change (`animateNextLayout`, through the `toggleSidebar` command) | `DURATION.normal`, ease-out | lands at once |
-| Compact list to reader, and back (Enter / Escape / the reader's Back) | `createMotion` on the arriving pane: fade and slide in from the side it comes from (`slideIn`) | `DURATION.normal`, `DISTANCE.page` | the pane swaps at once |
+| Hover and press on header, status-line and menu controls | ui controls' own state transitions | `DURATION.fast`, `SCALE.press` | colors change at once, no scale |
+| Sidebar folds to its rail or opens (`[`, the status line's toggle, the app menu) | `LayoutAnimation.configureNext` before the change (`animateNextLayout`, through the `toggleSidebar` command) | `DURATION.normal`, ease-out | lands at once |
+| Compact list to reader, and back (Enter / Escape / the reader's Back) | The pane swaps at once | — | same |
 | Mode change as the window or base size crosses a breakpoint | instant relayout: the change follows the user's own resize | — | — |
 | Shortcut sheet opens and closes (`?`, Escape, backdrop, Close) | ui `OverlayPanel` on nsh/base `Sheet`, rising from the bottom edge below the header; focus moves into it and returns | the component's own | lands at once |
 | Shortcut sheet scrolls (j / k, arrows, page keys) | the scroll view's own scroll | — | — |
@@ -636,7 +644,7 @@ esc close or interrupt), one keymap with the commands the dock registers.
 - **Type.** Interface and message text are the system's sans (`font-sans` is left to the system); `font-mono` (`TEXT.mono`) is for key caps, times, counts and versions, and follows Omarchy's `[font] family` where shell.toml names one, else the generic `monospace`. `followOmarchyFont()` (`src/ui/font.ts`, once in the root) starts the theme, reads `[font]` through `Backend.omarchyFont()` (fixed path, size cap, `family` and `base-size` only; `{}` off Omarchy) and polls it every 3 s while the app is active; it sets only the mono family and `base-size`. `uiScale()` = base-size / 14 scales `TYPE`, `TEXT`, `HEIGHT`, `SQUARE`, `PAD_X`, `TEXT_SIZE`, every `Icon`, `sizedBox`, and every 4pt-scale spacing utility in a class built with `cx`. The ramp at 14: caption 12 (`TYPE.sm`, `TEXT.caption`, `TEXT.section`), chrome body 13 (`TYPE.md`, `TEXT.body`), list title 14 (`TYPE.body`, `TEXT.listTitle`), pane title 16 (`TYPE.lg`, `TEXT.title`), subject 20 (`TYPE.xl`, `TEXT.subject`), message 15 on 24 (`TYPE.message`, `TEXT.message`). No feature sets `fontFamily` or a raw text size.
 - **Sizes.** Controls 26 / 30 / 34 (`small` / `medium` / `large`), 12 across (`PAD_X.medium`); menu rows 30 in a 4pt-padded popup; dialogs padded 24 with 16 between parts; settings rows at least 44; sidebar rows 32; list rows 72; tool bars 44; key caps 20.
 - **Props, not looks.** Components take `variant`, `size`, states (`selected`, `disabled`, `loading`, `busy`, `unread`, `invalid`) and slots (`trailing`, `actions`, `meta`, `menu`), never colors, radii or classes.
-- **Never color alone.** A tone comes with its icon or word, an unread row with weight and its dot, a selected row with semibold brighter text as well as the fill, a picked segment with the fill and semibold text, an invalid token with a glyph and its name ("Remove x (invalid address)"), a drop target with the fill and a primary outline.
+- **Never color alone.** A tone comes with its icon or word, an unread row with weight and its dot, a selected row with brighter text as well as the fill (a message row keeps its weight for unread alone), a picked segment with the fill and semibold text, an invalid token with a glyph and its name ("Remove x (invalid address)"), a drop target with the fill and a primary outline.
 - **Plain text.** Every label a sender or a server can set renders as `<Text>`, which takes no markup.
 - **Keyboard and names.** Every app-owned control is an `nsh/base` Button, Tab, Toolbar, Input or ResizablePanelGroup underneath, so it is focusable, pressed by Space and Return, and named for screen readers. An icon-only button has its label as a tooltip with its shortcut. Labels of actions that open another surface end in `...`.
 
@@ -645,14 +653,14 @@ esc close or interrupt), one keymap with the commands the dock registers.
 | Component | Built on | For |
 | --- | --- | --- |
 | `Notice`, `NoticeStack` | View or `Titled`, `ui` `Button` (ghost, small) | One-line reasons above content: one contract, 0–2 actions, the narrower answer first, a busy action relabelled (`busyLabel`), never hidden. With `title` ("Agent", "Calendar"), the one titled notice of the app: a `Titled` panel with the title on its top hairline, the tone icon, a 13pt line and ghost actions (warning and danger still `alert`) |
-| `Skeleton`, `SkeletonBar`, `ListSkeleton`, `ReaderSkeleton` | View, one `createAnimatedValue` | The shape of what is coming; one shared breath per skeleton |
+| `Skeleton`, `SkeletonBar`, `ListSkeleton`, `ReaderSkeleton` | View | Static shapes of the content that is loading |
 | `SplitPane`, `SplitPanel` | `ResizablePanelGroup`, `ResizablePanel` | Hairline separator, 7-point hit band, accent while dragged, double-click `onReset` |
 | `SplitHandle` | View with `pan`; `line="start" \| "end"` puts the hairline on the band's edge to meet a neighbour's borders | One pane edge whose size the app owns (the assistant dock): a guide follows the pointer on the UI thread, the size commits on release; arrows, Home / End, Return and double-click; announced as adjustable |
 | `Kbd`, `KeyHints`, `keyCapLabel`, `keyCapParts`, `chordLabel`, `keyCaps`, `isApple` | View, Text, `keymap.label` | A key cap: mono 12pt on `surface-raised`, one hairline, 20 tall and at least 20 wide; a chord in any spelling (`mod-k`, `Ctrl+Enter`) is written as the platform does (⌘K on Apple platforms, Ctrl+K elsewhere), never `mod`; menus and tooltips use the same caps; hint pairs from data. The one key-label helper of the app: `chordLabel` writes a keys-table chord through `keymap.label` (`Ctrl++` ⌘+, `Ctrl+1…9` ⌘1…9, a single key as its cap, Escape "esc", "?" as is) and `keyCaps` splits a table text into one cap per key (alternatives apart, the same key once, "g then i" one cap "G I"); `KeyHints caps="perKey"` draws them. `src/keys/labels.ts` re-exports these |
 | `ActionBar`, `ActionBarGroup`, `ActionBarSeparator`, `ActionBarSpacer`, `ToolButton` | `Toolbar`, `ToolbarGroup`, `ToolbarSeparator`, `Button` | Bars on a pane's edge; ghost buttons with icon, label, shortcut tooltip, loading, selected; under a ui `TitleBar` (or `inTitleBar`) it is a plain row with the `toolbar` role, each button its own Tab stop, as a macOS title bar's items are: a STOPGAP for an NSH bug where a Toolbar in the hidden title bar's band takes presses on its first item only (`titleband-macos.test.tsx`) |
-| `NavRow` | View (pressable, `button` role, `focusable`) | Sidebar rows, 32 tall, gaps 8, one 12pt step per depth, with stable lanes: an optional leading disclosure slot (`leading`, a fold chevron, its own press target; `reserveLeading` keeps it empty), the icon slot, the name (takes the rest, then elides), a count lane that hugs its count (at least 20pt, right-aligned, tabular digits, `{testID}-count`) and is absent with no count, so counts end on one right edge and the name keeps the rest; a `slotKey` is the whole chord as a `Kbd` in that lane (`slotChord`: a digit is the keys table's Ctrl+digit, ⌘3 on Apple platforms, Ctrl+3 elsewhere; never a bare digit, which reads as a count), and the row's name says it ("Archive, ⌘3"); `focusable={false}` leaves a row out of the Tab order (a roving list's rows other than its stop); hover `surface-raised`, selected the `selection` fill with bright semibold text, the keyboard ring inset; `dropActive` adds a primary outline. A pointer press opens the row and gives it the focus, as a native sidebar does, so the arrows work at once; a focus that follows a pointer shows no ring (`focus-visible` is the keyboard's). A nav list should move the selection with the arrow keys (roving focus) so the ring and the selection sit on one row |
+| `NavRow` | View (pressable, `button` role, `focusable`) | Sidebar rows, 32 tall, 12pt from each edge to the content, gaps 8, one 12pt step per depth, with stable lanes: an optional leading disclosure slot (`leading`, a fold chevron, its own press target; `reserveLeading` keeps it empty), the icon slot, the name (takes the rest, then elides), a count lane that hugs its count (at least 20pt, right-aligned, tabular digits, `{testID}-count`) and is absent with no count, so counts end on one right edge and the name keeps the rest; a `slotKey` is the whole chord as a compact `Kbd` in that lane (`slotChord`: a digit is the keys table's Ctrl+digit, ⌘3 on Apple platforms, Ctrl+3 elsewhere; never a bare digit, which reads as a count), and the row's name says it ("Archive, ⌘3"); `focusable={false}` leaves a row out of the Tab order (a roving list's rows other than its stop); hover `surface-raised`, selected the `selection` fill with bright semibold text, the keyboard ring inset; `dropActive` adds a primary outline. A pointer press opens the row and gives it the focus, as a native sidebar does, so the arrows work at once; a focus that follows a pointer shows no ring (`focus-visible` is the keyboard's). A nav list should move the selection with the arrow keys (roving focus) so the ring and the selection sit on one row |
 | `ToolButton` / `MenuButton` `accessibilityLabel` | — | What screen readers hear when the visible label is not the whole name |
-| `ListRow` | View (focusable, `button` / `row` / `option` role) | Message rows with stable lanes (unread dot, overline and time, title and actions, detail); selection the `selection` fill with bright semibold text, the keyboard focus a 1pt ring inset (`cursor` away from the selection: the hover fill); passes press modifiers, mouse enter / leave / up and pan through for range selection, middle-click and dragging; `fixedHeight` (72pt, lines centred, an empty detail keeps its line), `quickActions`, the one rule for quick actions (they replace the first line's trailing metadata, thread count and time together, in place while the row is hovered, selected, holds the focus or `actionsShown`; no column is reserved, so times end on the pane's trailing edge; each must also be in the context menu and keymap; the default `"title"` is only for a state control such as a select-mode checkbox), `threadCount` (a `ThreadCount` chip of its own before the time, from 2), `timeTooltip`, `flush` (square corners). Enter / Space activate it with `clickCount` 0 (verified on macOS); keyboard activation carries no modifiers, so range and toggle by keyboard are the list's own commands; quick actions are `quickActions` (name, label, icon, shortcut, `onPerform`): lane icons for the pointer that are no Tab stops (Tab goes row to row, as Qt's list does; a long list is not three stops a row), offered to screen readers as the row's accessibility actions (`accessibilityActions`, performed by name through `quickActionsA11y`), and to the keyboard as the keymap and the row menu, which must hold each of them; `focus-within` still draws the lane should a focus land inside it (`roving-macos.test.tsx`). `actions` are state, not actions (the select-mode checkbox), always ending the title line |
+| `ListRow` | View (focusable, `button` / `row` / `option` role) | Message rows with stable lanes (the unread dot centred in the 16pt lead, overline and time or quick actions, title and state controls, detail), 16pt from every edge to the content; selection the `selection` fill with bright text (not bold: bold is unread's), the keyboard focus a 1pt ring inset (`cursor` away from the selection: the hover fill); passes press modifiers, mouse enter / leave / up and pan through for range selection, middle-click and dragging; `fixedHeight` (96pt with a detail and 74pt without, `listRowHeight`; lines centred), `quickActions`, the one rule for quick actions (they replace the first line's trailing metadata, thread count and time together, in place while the row is hovered, selected, holds the focus or `actionsShown`, centred on the whole row as a hover toolbar while the title line gives them its end, so a long subject elides before the glyphs; no column is reserved, so times end on the pane's trailing edge; each must also be in the context menu and keymap; the default `"title"` is only for a state control such as a select-mode checkbox), `threadCount` (a `ThreadCount` chip of its own before the time, from 2), `timeTooltip`, `flush` (square corners). Enter / Space activate it with `clickCount` 0 (verified on macOS); keyboard activation carries no modifiers, so range and toggle by keyboard are the list's own commands; quick actions are `quickActions` (name, label, icon, shortcut, `onPerform`): lane icons for the pointer that are no Tab stops (Tab goes row to row, as Qt's list does; a long list is not three stops a row), offered to screen readers as the row's accessibility actions (`accessibilityActions`, performed by name through `quickActionsA11y`), and to the keyboard as the keymap and the row menu, which must hold each of them; `focus-within` still draws the lane should a focus land inside it (`roving-macos.test.tsx`). `actions` are state, not actions (the select-mode checkbox), always ending the title line |
 | `PickerRow` | View (button role); `disabled` dims it, drops presses and focus and tells screen readers; with no `label` and no `detail` its lead alone, centred with equal padding (a rail's avatar: name it with `accessibilityLabel` and `tooltip`) | Picker and switcher rows: `cursor` (keyboard row: border and fill) apart from `selected` (in use: selected fill and bold); reports clickCount 1, 2 or 0 (keyboard) |
 | `CountBadge`, `UnreadDot`, `badgeText` | Text, View | Counts in the suffix lane (nothing at zero, `cap+` past the cap); the unread dot keeps its lane while read |
 | `ChipInput`, `ChipTokenView`, `splitEntries` | View, `Input`, `Button` | Recipients: Return, comma or semicolon commit; Backspace in the empty input removes the last (both the input method's while it composes); `autoFocus`, `inputRef`, `onCompositionChange` |
@@ -689,12 +697,13 @@ esc close or interrupt), one keymap with the commands the dock registers.
 | `NavList`, `NavListStep`, `useRovingFocus`, `rovingMove`, `restingIndex` | View (`list`, `onKeyDown`, `onFocusIn` / `onFocusOut`) | A column of `NavRow`s with roving focus. Simple form: Up, Down, Home and End call `onMove` and the newly selected row takes the focus; give only the stop row `focusable`. Tree form: `roving={useRovingFocus({ targets, selectedKey, open, fold, bindKeys? })}` and `NavRow rovingKey`: the rows are one Tab stop (the cursor while the keyboard is in the list, else the open row), Up / Down / Home / End move and open (a row that names nothing takes the focus without opening), Right unfolds then steps into the first child, Left folds then steps out to the parent, and the ends stop (no wrap). The arrows are bound only while the focus is in the list (`keymap.bind` by default, not while editing; an app with a key router passes its own layer). Tab is checked on macOS (`roving-macos.test.tsx`): headless runs move no focus |
 | `Stepper` | nsh/base `Button` ×2, Text | − value + inside one hairline, 26 tall; the buttons are "Decrease / Increase {name}"; the value in mono |
 | `Titled`, `FinderPanel` | View | A panel with a hairline frame and its title on the top edge (12 in, 12pt muted, the fill knocked out behind it); `surface` (`background`, `muted`, `surface`, `popover`, `raised`) sets the panel, title and trailing knockouts together, and defaults to the enclosing titled panel's (a finder dialog's `popover`), so a knockout is never a chip of another shade; `focusWithin` turns the frame primary while the keyboard focus is inside (FinderPanel's default: with an Input `variant="plain"` inside, the panel line is the field's one focus border); `trailing` sits on the top edge at the right (a finder's "3 / 12": `FinderPanel` `count`) |
-| `StatusPill` | View, Text | A filled pill (primary, danger, warning or success) with on-primary 12pt semibold text, 20 tall; the status line's mode |
+| `StatusPill` | View, Text | A filled pill (primary, danger, warning or success) with on-primary 12pt semibold text, 20 tall; a state word in the gallery |
+| `StatusButton` | View (pressable, `button` role, `focusable`) | A status line control: a 20pt icon square, no border, muted glyph that brightens and fills on hover, a tooltip with its key; the sidebar toggle |
 | `setThemeMode`, `themeMode`, `themeReady`, `defaultThemeMode`, `isOmarchyDesktop`, `INK`, `PAPER`, `Omarchy` | `setTheme`, `setColorScheme`, nsh-omarchy `Omarchy` | The Theme setting (see Standard); Settings → Appearance writes it. ui's `Omarchy` is nsh-omarchy's with `followSystem()` starting the Theme setting; `themeReady()` gates a root's content in the Omarchy mode |
 
 ### Motion inventory
 
-Every duration and easing comes from `src/ui/motion.ts` (`DURATION`, `SCALE`, `DISTANCE`, `PULSE_MS`, `STAGGER`, `CLASS`, `enterRise`, `enterFade`). Under reduced motion every row of this table is an instant change; the `CLASS` transitions carry `motion-reduce:` resets, the motions and animated values are not started.
+Every duration and easing comes from `src/ui/motion.ts` (`DURATION`, `SCALE`, `DISTANCE`, `CLASS`, `enterRise`, `enterFade`). Under reduced motion every row of this table is an instant change; the `CLASS` transitions carry `motion-reduce:` resets, the motions and animated values are not started.
 
 | Change | Tool | Tokens | Reduced motion |
 | --- | --- | --- | --- |
@@ -702,8 +711,8 @@ Every duration and easing comes from `src/ui/motion.ts` (`DURATION`, `SCALE`, `D
 | Press on `ToolButton`, chip remove buttons | class transition to `active:scale` (`CLASS.press`, `CLASS.pressIcon`) | `SCALE.press` 0.97, `SCALE.pressIcon` 0.95, `DURATION.fast` | no scale |
 | A notice is added to a stack | `createMotion` enter: fade and rise (`enterRise`) | `DISTANCE.popup`, `DURATION.normal`, ease-out | appears at once |
 | A notice's action goes busy | the button's label swaps to `busyLabel` and its loader turns | nsh-omarchy's own | the label swaps, the loader rests |
-| Skeleton waiting | one animated value per skeleton, keyframes 0.45 → 1 → 0.45 | `PULSE_MS` 900 each way, ease-in-out, infinite | rests at full opacity |
-| Skeleton replaced by content | the caller's `enterFade` on the content | `DURATION.normal` | at once |
+| Skeleton waiting | Static placeholder shapes | — | same |
+| Mail skeleton replaced by content | Show the available content immediately | — | same |
 | `Spinner` | `createMotion` `spin`, linear, infinite | 900 ms a turn | rests; the words say it |
 | `SegmentedControl` choice | the `Tabs` indicator slides natively to the chosen option | the core's indicator motion | jumps |
 | `UnreadDot` read / unread | opacity transition in its fixed lane | `DURATION.fast` | at once |
@@ -713,9 +722,8 @@ Every duration and easing comes from `src/ui/motion.ts` (`DURATION`, `SCALE`, `D
 | Menu and context menu open | nsh-omarchy's popup entrance from the trigger | the component's own | the component's own |
 | `ControlledContextMenu` opens and closes | popup starting / ending classes: fade and 4-point rise | 180 ms, ease-out | appears and goes at once |
 | `ChoiceDialog` opens | `ui` `Dialog`'s own | the component's own | the component's own |
-| `EmptyPane` appears | `createMotion` enter: fade (`enterFade`) | `DURATION.normal` | at once |
+| `EmptyPane` appears | Fade (`enterFade`) except in the message list and reader, where it appears immediately | `DURATION.normal` when fading | at once |
 | Avatar picture loads | opacity transition over the initial | `DURATION.normal` | at once |
-| A list's rows entering together | `staggerDelay(index)` on each row's `enterRise` | `STAGGER.step` 40 ms, first `STAGGER.cap` 10 rows only | all at once |
 
 ## NSH compose
 
@@ -733,9 +741,9 @@ its name and a warning glyph, not only by color.
 
 | Change | Tool | Tokens |
 | --- | --- | --- |
-| Compose opens over the mail | `createMotion` `enter: enterRise(16)` on the editor root | `DURATION.normal`, `DISTANCE.page` |
-| A draft comes back by itself (undone send, recovered, held draft reopened) | `flash.play` opacity 0.32 to 0 on a `primary` layer | 720 ms, `ms()` makes it instant under reduced motion |
-| Attachment row arrives | `createMotion` `enterRise(4)`, 30 ms apart, capped at six | `DURATION.normal` |
+| Compose opens over the mail | Editor appears immediately | — |
+| A draft comes back by itself (undone send, recovered, held draft reopened) | Editor shows the restored draft immediately | — |
+| Attachment row arrives | Attachment appears immediately | — |
 | Hover, press and selection of buttons, chips, suggestions | ui classes `CLASS.wash`, `CLASS.press`, `CLASS.pressIcon` | `DURATION.fast`, `SCALE.press` |
 | Body and recipient line focus border | `CLASS.wash` color transition | `DURATION.fast` |
 | Suggestions under a recipient line | appear and go with the field's focus (150 ms grace so a press lands) | instant swap; the list is anchored under its line |
@@ -851,3 +859,7 @@ address in front when the row shows a name.
 | Saved, signed in, copied | nsh-omarchy toast | the toaster's motion |
 | Remove account? | `ui` `confirm` (`AlertDialog` in the `ConfirmHost`) | the control's own motion |
 | Select (agent, mailbox), number fields | `ui` `Select`, `NumberInput` | the controls' own motion |
+
+## Analytics consent
+
+The startup permission uses the shared AlertDialog entrance and scrim, with focus on “Don’t allow”. Both choices use the shared button hover and press states. Settings → Privacy uses the shared Checkbox wash and checkmark for on/off feedback. With reduced motion, the dialog appears immediately and controls retain their state feedback.

@@ -7,34 +7,19 @@ import { app } from "../../app/store";
 import * as M from "../../mail/listModel";
 import { registerCommand, reportKeyState } from "../../keys/commands";
 import {
-  ActionBar, ActionBarGroup, ActionBarSpacer, Button, EmptyPane, ListSkeleton, LoadingRow, Notice, TEXT, ToolButton, cx, sizedBox,
+  ActionBar, ActionBarGroup, ActionBarSpacer, Button, EmptyPane, ListSkeleton, LoadingRow, Notice, TEXT, ToolButton, cx, scaled, sizedBox,
 } from "../../ui";
-import { hoveredId, listWidth, MessageRow, rowHeight } from "./Row";
+import { hoveredId, listWidth, MessageRow, rowHeight, rowHeightOf } from "./Row";
 import { listStore } from "./store";
 
 export { listStore, messages, refresh, act, loadMore } from "./store";
 
+/** Points below the last row (the sidebar's `pb-2`); the first row starts at the top, as the sidebar's does. */
+const LIST_PAD = 8;
+
 export function MessageList() {
   let listRef: ListRef | null = null;
   const viewport = signal(0);
-
-  // The entry wave plays for the first rows of a view, then closes until the next view.
-  const waveOpen = signal(true);
-  let waveTimer = 0;
-  effect(() => {
-    listStore.viewSerial();
-    untracked(() => {
-      waveOpen.set(true);
-      clearTimeout(waveTimer);
-    });
-  });
-  effect(() => {
-    if (listStore.messages().length === 0) return;
-    untracked(() => {
-      clearTimeout(waveTimer);
-      waveTimer = setTimeout(() => waveOpen.set(false), 700);
-    });
-  });
 
   // The cursor stays in view with the smallest scroll; a row that is already
   // visible does not move the list.
@@ -46,14 +31,23 @@ export function MessageList() {
     const ref = listRef;
     void ref.measureScrollPosition().then((position) => {
       if (!position) return;
-      const ROW = untracked(rowHeight);
-      const contentY = position.index * ROW + position.offset;
+      // Rows have their own heights (with or without a snippet): a row's
+      // position is the sum of those before it.
+      const heights = untracked(() => list.map(rowHeightOf));
+      const pad = untracked(() => scaled(LIST_PAD));
+      const yOf = (i: number) => heights.slice(0, i).reduce((sum, h) => sum + h, 0);
+      const contentY = yOf(position.index) + position.offset;
       const height = untracked(viewport);
       if (height <= 0) {
         ref.scrollToIndex({ index, animated: true });
         return;
       }
-      const target = M.contentYToReveal(contentY, height, index * ROW, ROW, list.length * ROW);
+      // The last row takes the list's bottom padding with it, so reaching it
+      // shows the 8pt.
+      const last = index === list.length - 1;
+      const itemY = yOf(index);
+      const itemH = heights[index] + (last ? pad : 0);
+      const target = M.contentYToReveal(contentY, height, itemY, itemH, yOf(list.length) + pad);
       if (Math.abs(target - contentY) > 0.5) ref.scrollToOffset({ offset: target, animated: true });
     });
   });
@@ -150,6 +144,7 @@ export function MessageList() {
             listWidth.set(e.bounds.size.width);
           }}
           class="flex-1"
+          contentClass={sizedBox("pb-2", "pb", LIST_PAD)}
           each={list()}
           keyExtractor={(row) => row.id}
           estimatedItemSize={rowHeight()}
@@ -162,6 +157,7 @@ export function MessageList() {
               when={listStore.error() === ""}
               else={
                 <EmptyPane
+                  instant
                   icon="error"
                   tone="danger"
                   title="Could not load messages"
@@ -172,6 +168,7 @@ export function MessageList() {
             >
               <If when={listStore.loaded()} else={<LoadingRow label="Loading messages" layout="block" />}>
                 <EmptyPane
+                  instant
                   icon={searching() ? "search" : "inbox"}
                   title={searching() ? "Nothing matches that search" : "Nothing here"}
                 />
@@ -188,7 +185,7 @@ export function MessageList() {
             </If>
           )}
         >
-          {(item, index) => <MessageRow item={item} index={index} waveOpen={() => waveOpen()} />}
+          {(item, index) => <MessageRow item={item} index={index} />}
         </List>
       </If>
     </View>

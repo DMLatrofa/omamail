@@ -1,24 +1,8 @@
 // Shapes of what is coming, so a pane does not jump when it lands
 // (ListSkeleton.qml, ReaderSkeleton.qml). A word like "Opening..." says
 // nothing the click did not already say.
-//
-// One animated value breathes a whole skeleton: running one per bar would put
-// a dozen animations on the screen to say a single thing. It rests under
-// reduced motion and stops when the skeleton goes.
-import { cleanup, createAnimatedValue, reduceMotion, View, type JSX } from "nsh";
-import { PULSE_MS } from "./motion";
-import { cx, FILL, RADIUS } from "./tokens";
-
-/** The shared breath: from 0.45 to 1 and back, eased, for as long as it is shown. */
-function usePulse() {
-  const pulse = createAnimatedValue(1);
-  if (!reduceMotion()) {
-    pulse.set(0.45);
-    void pulse.keyframes([0.45, 1, 0.45], { duration: PULSE_MS * 2, iterations: "infinite", easing: "easeInOut" });
-  }
-  cleanup(() => void pulse.stop());
-  return pulse;
-}
+import { View, type JSX } from "nsh";
+import { cx, FILL, RADIUS, sizedBox } from "./tokens";
 
 export interface SkeletonBarProps {
   /** Width as a fraction of the line (0..1). */
@@ -27,7 +11,7 @@ export interface SkeletonBarProps {
   height: number;
 }
 
-/** One placeholder line. Use it inside a `Skeleton`, which breathes it. */
+/** One placeholder line. Use it inside a `Skeleton`. */
 export function SkeletonBar(props: SkeletonBarProps) {
   return (
     <View
@@ -44,16 +28,14 @@ export interface SkeletonProps {
   testID?: string;
 }
 
-/** A group of placeholder shapes breathing together, announced as loading. */
+/** A group of static placeholder shapes, announced as loading. */
 export function Skeleton(props: SkeletonProps) {
-  const pulse = usePulse();
   return (
     <View
       testID={props.testID}
       role="progressbar"
       accessibilityLabel={props.label}
       accessibilityState={{ busy: true }}
-      style={{ opacity: pulse }}
     >
       {props.children}
     </View>
@@ -73,10 +55,12 @@ export function ListSkeleton(props: ListSkeletonProps) {
   const widths = () => Array.from({ length: props.rows ?? LIST_ROW_WIDTHS.length }, (_, i) => LIST_ROW_WIDTHS[i % LIST_ROW_WIDTHS.length]!);
   return (
     <Skeleton label="Loading messages" testID={props.testID ?? "list-skeleton"}>
-      <View class={cx("gap-0.5")}>
+      {/* The geometry of the rows it stands for (ListRow fixedHeight in a
+          MessageList): 96pt rows, the rows' insets, the list's 8pt below the last. */}
+      <View class={cx(sizedBox("pb-2", "pb", 8))}>
         <Each of={widths()} key="index">
           {(w) => (
-            <View class={cx("h-16 justify-center gap-[5px] px-3.5")}>
+            <View class={cx(sizedBox("h-[96px]", "h", 96), "justify-center gap-[5px]", sizedBox("px-4", "px", 16))}>
               <SkeletonBar width={w()} height={9} />
               <SkeletonBar width={Math.max(0.28, w() - 0.34)} height={8} />
               <SkeletonBar width={Math.min(0.72, w() + 0.08)} height={7} />

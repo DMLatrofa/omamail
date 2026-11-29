@@ -7,13 +7,13 @@
 // Navigation and selection (cursor, selected, checked) stay in `app`; this file
 // only reads them and moves them the way the Qt list did. Other features
 // trigger list work through the exports at the bottom (`listStore`).
-import { batch, computed, effect, LayoutAnimation, Notifications, openUrl, reduceMotion, signal, untracked } from "nsh";
+import { batch, computed, effect, Notifications, openUrl, signal, untracked } from "nsh";
 import { app, type AccountRef } from "../../app/store";
 import { call, on } from "../../backend/client";
 import { labelIdOfMailbox } from "../../mail/labels";
 import {
-  capabilitiesOf, clientFor, errorCode, sentenceFor, isSignedOut, mailboxQuery, providerName, setProviderContext, unreadQuery,
-  webMessageUrlAllowed, type MailClient, type ProviderContext,
+  capabilitiesOf, clientFor, createClient, errorCode, sentenceFor, isSignedOut, mailboxQuery, providerName, setProviderContext, unreadQuery,
+  watchListsMessages, webMessageUrlAllowed, type MailClient, type ProviderContext,
 } from "../../mail/list/providers";
 import * as M from "../../mail/listModel";
 import type { ListView, Summary } from "../../mail/listModel";
@@ -23,14 +23,8 @@ import { restoreChecks, unifiedBatchOutcome, type GroupResult } from "../../mail
 import { accountOf, allLoaded, anyHasMore, firstError, groupByAccount, mergeMessages, notifiedId, sourceIdOf, unifiedId } from "../../mail/unified";
 import { mailboxStore } from "../mailbox/store";
 import { openMovePicker } from "../mailbox/MessagePicker";
-import { DURATION, toast } from "../../ui";
+import { toast } from "../../ui";
 import { bringToFront } from "../../shell/windowFocus";
-
-/** Rows leaving or coming back close or open their gap instead of jumping. */
-function animateRows() {
-  if (untracked(reduceMotion)) return;
-  LayoutAnimation.configureNext(LayoutAnimation.create(DURATION.normal, "easeOut", "opacity"));
-}
 
 // ------------------------------------------------------------------ settings
 
@@ -67,8 +61,6 @@ interface Source {
 
 const sourcesSignal = signal<Record<string, Source>>({});
 const serials = new Map<string, number>();
-/** Rows' "seen once" flag for the list's entry wave: once per view. */
-const viewSerialSignal = signal(0);
 
 function accountById(id: string): AccountRef | null {
   return app.accounts().find((a) => a.id === id) ?? null;
@@ -357,15 +349,11 @@ effect(() => {
   lastViewKey = key;
   untracked(() => {
     pendingChecks = [];
-    if (previewRows) {
-      viewSerialSignal.set(viewSerialSignal() + 1);
-      return;
-    }
+    if (previewRows) return;
     const accounts = viewAccounts();
     const next: Record<string, Source> = { ...sourcesSignal() };
     for (const a of accounts) next[a.id] = { ...sourceOf(a.id), rows: [], nextPageToken: "", loaded: false, loading: true, error: "", query: "" };
     sourcesSignal.set(next);
-    viewSerialSignal.set(viewSerialSignal() + 1);
     for (const a of accounts) void loadSource(a, false);
   });
 });
@@ -403,6 +391,10 @@ export interface ActOptions {
   labelName?: string;
   /** "Mark these read": Qt's own note ("3 conversations marked read"), no undo. */
   allRead?: boolean;
+  /** The rows stay listed even where the change would drop them: the reader's
+   * mark-read on opening, so the Unread view keeps the message being read
+   * instead of moving the reader to the next one (which would go read in turn). */
+  stay?: boolean;
 }
 
 /** Runs `action` on `ids` (default: what the cursor's row reaches). Optimistic:
@@ -440,11 +432,10 @@ export function act(action: string, ids?: readonly string[], options: ActOptions
     const source = labels ? labelId : "";
     for (const row of group.rows) {
       const after = M.rowAfterAction(row, action, source);
-      if (!M.survivesAction(view.mailboxKey || "label", action, view.rawQuery, labels, source, after)) leaving.push(row.id);
+      if (!options.stay && !M.survivesAction(view.mailboxKey || "label", action, view.rawQuery, labels, source, after)) leaving.push(row.id);
     }
   }
   // The cursor and the open message move off rows that leave, before they go.
-  if (leaving.length > 0) animateRows();
   batch(() => {
     const cursor = untracked(() => app.cursorId());
     const selected = untracked(() => app.selectedId());
@@ -525,7 +516,6 @@ function settle(action: string, label: string, before: Pending[], outcomes: Grou
     if (failed.length > 0) {
       firstFailure ||= lastErrors.get(outcome.accountId) || "The change was not applied";
       // Put back exactly the rows whose request failed, where they were.
-      animateRows();
       patchSource(outcome.accountId, (s) => ({ rows: M.restoreRows(s.rows, before[i].all, failed) }));
       if (unified) pendingChecks = pendingChecks.concat(failed.map((id) => unifiedId(outcome.accountId, id)));
       // What the server holds is no longer certain: read it again.
@@ -574,7 +564,6 @@ function offerUndo(action: string, label: string, before: Pending[], count: numb
 
 /** Puts the rows back as they were and sends the inverse verb. */
 function undo(inverse: string, before: Pending[], labelId: string) {
-  animateRows();
   batch(() => {
     for (const group of before) {
       const ids = group.rows.map((r) => sourceRowId(group.accountId, r.id));
@@ -775,16 +764,23 @@ async function onSnapshot(snapshot: any) {
   const accountId = String(snapshot?.accountId ?? "");
   const entry = watches.get(accountId);
   if (!entry || snapshot.error || typeof snapshot.sequence !== "number" || snapshot.sequence <= entry.sequence) return;
+  // Prime from the first finished check, as 0.12 did, not the placeholder.
+  if (!M.snapshotChecked(snapshot)) return;
   entry.sequence = snapshot.sequence;
   const estimate = Math.max(0, Math.floor(Number(snapshot.estimate)) || 0);
   mailboxStore.setInboxUnread(accountId, estimate);
+  const account = accountById(accountId);
   let summaries: Summary[] = [];
   try {
-    summaries = (await summarize(Array.isArray(snapshot.messages) ? snapshot.messages : []))
-      .map((s) => ({ ...s, unread: true, inInbox: s.inInbox !== false }));
+    const payloads = account && !watchListsMessages(account.provider)
+      ? await unreadMessages(account)
+      : Array.isArray(snapshot.messages) ? snapshot.messages : [];
+    if (watches.get(accountId) !== entry) return;
+    summaries = (await summarize(payloads)).map((s) => ({ ...s, unread: true, inInbox: s.inInbox !== false }));
   } catch {
     return;
   }
+  if (watches.get(accountId) !== entry) return;
   if (!entry.primed) {
     entry.primed = true;
     entry.floor = M.newestDate(summaries);
@@ -796,10 +792,29 @@ async function onSnapshot(snapshot: any) {
   }
   // A mailbox in view that changed is read again, quietly.
   if (untracked(() => viewAccounts()).some((a) => a.id === accountId)) {
-    const account = accountById(accountId);
     const s = untracked(() => sourceOf(accountId));
     if (account && !s.loading) void loadSource(account, false);
   }
+}
+
+/** The watch's own clients: the list's would cancel this listing whenever the
+ * mailbox in view reloads. */
+const watchClients = new Map<string, MailClient>();
+
+/** The unread Inbox messages a check that only counted them stands for, read
+ * the way the list reads a page. */
+async function unreadMessages(account: AccountRef): Promise<unknown[]> {
+  const key = account.id + "\u0000" + account.provider;
+  let client = watchClients.get(key);
+  if (!client) {
+    // Only IMAP and Outlook come here; neither takes a provider context.
+    client = createClient({ call, on }, account.id, account.provider, () => ({}));
+    watchClients.set(key, client);
+  }
+  const pageSize = Math.max(5, Math.min(100, untracked(() => settingsSignal()).pageSize));
+  const page = await client.list(unreadQuery(account.provider), pageSize, "");
+  if (page.ids.length === 0) return [];
+  return (await client.read(page.ids)).messages;
 }
 
 // Subscribed with the first watch, not at module load: `on` starts the
@@ -901,8 +916,6 @@ export const listStore = {
   hasMore: () => hasMoreSignal(),
   error: () => errorSignal(),
   estimate: () => estimateSignal(),
-  /** Bumps once per view: the rows' entry wave plays once per bump. */
-  viewSerial: () => viewSerialSignal(),
   view: listView,
   ownerOf,
   rowFor: (id: string) => M.summariesById(messagesSignal(), [id])[0] ?? null,
