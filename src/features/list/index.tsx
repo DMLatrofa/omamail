@@ -7,7 +7,7 @@ import { app } from "../../app/store";
 import * as M from "../../mail/listModel";
 import { registerCommand, reportKeyState } from "../../keys/commands";
 import {
-  ActionBar, ActionBarGroup, ActionBarSpacer, Button, EmptyPane, ListSkeleton, LoadingRow, Notice, TEXT, ToolButton, cx, scaled, sizedBox,
+  ActionBar, ActionBarGroup, ActionBarSpacer, Button, EmptyPane, LINE, ListSkeleton, LoadingRow, Notice, TEXT, ToolButton, cx, scaled, sizedBox, touchUI,
 } from "../../ui";
 import { hoveredId, listWidth, MessageRow, rowHeight, rowHeightOf } from "./Row";
 import { listStore } from "./store";
@@ -104,7 +104,8 @@ export function MessageList() {
 
   return (
     <View class="flex-1 bg-background" role="region" accessibilityLabel="Messages">
-      <If when={checkedCount() > 0}>
+      {/* A phone puts the selection's actions in its bottom toolbar and its count in the bar. */}
+      <If when={checkedCount() > 0 && !touchUI()}>
         <ActionBar label="Selected messages" edge="top">
           <Text class={cx(TEXT.captionStrong, "px-1")} accessibilityLiveRegion="polite">
             {M.selectionStatus(checkedCount())}
@@ -124,12 +125,12 @@ export function MessageList() {
         </ActionBar>
       </If>
       <If when={searching() && list().length > 0}>
-        <View class={cx(sizedBox("h-7", "h", 28), "flex-row items-center px-4 border-b border-border")}>
+        <View class={cx(sizedBox("h-7", "h", 28), "flex-row items-center px-4 border-b", LINE.divider)}>
           <Text class={TEXT.caption} accessibilityLiveRegion="polite">{summary()}</Text>
         </View>
       </If>
       <If when={listStore.error() !== "" && list().length > 0}>
-        <View class="px-4 py-2 border-b border-border">
+        <View class={cx("px-4 py-2 border-b", LINE.divider)}>
           <Notice testID="list-error" tone="danger" text={listStore.error()} action={{ label: "Retry", onPress: () => listStore.refresh() }} />
         </View>
       </If>

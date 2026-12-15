@@ -126,6 +126,7 @@ export const settings = {
     applyAppearance(next.appearance);
     push(next);
   },
+  isPreview: () => previewing,
   /** Reads the stored settings once; later calls share the first. A change made before the read lands wins. */
   load(): Promise<void> {
     if (loaded) return loading ?? Promise.resolve();
@@ -215,7 +216,6 @@ export const settings = {
   // The reader's preferences, one owner (src/features/reader/prefs.ts).
   bodyMode: () => readerPrefs.bodyMode(),
   bodyZoom: () => readerPrefs.zoom(),
-  alwaysShowImages: () => readerPrefs.alwaysShowImages(),
   setBodyMode: (mode: Parameters<typeof readerPrefs.setBodyMode>[0]) => readerPrefs.setBodyMode(mode),
   setBodyZoom: (zoom: number) => {
     const target = Model.clampZoom(zoom);
@@ -223,7 +223,6 @@ export const settings = {
     if (target !== current) readerPrefs.zoomBy(target - current);
   },
   resetBodyZoom: () => readerPrefs.resetZoom(),
-  setAlwaysShowImages: (value: boolean) => readerPrefs.setAlwaysShowImages(value),
 
   set<K extends keyof Model.Settings>(key: K, value: Model.Settings[K]) {
     patch({ [key]: value } as Partial<Model.Settings>);

@@ -14,6 +14,7 @@ Everything follows from that:
 - Every binding lives in one table, `BINDINGS` in `src/keys/keymap.ts`. Nothing else describes a key. The shortcut sheet (`src/shell/ShortcutHelp.tsx`) and the status-bar hints render from that table.
 - `src/keys/router.ts` binds the keys that are live in the current context through NSH's `keymap.bind`, and runs what was pressed by id. Features answer an id with `registerCommand` from `src/keys/commands.ts`; the router itself answers the navigation ids no feature claims.
 - `Escape` is a binding like any other, not a field's own key handler, so it does not depend on who holds the focus.
+- The application menu (`src/shell/menuBar.ts`, the macOS menu bar) lists the same commands with their keys and runs them through the router (`runLive`). An item is enabled exactly when the router binds its key right now (`liveBindings`): AppKit's menus would otherwise take a bare letter typed into a field. Only the keys that walk a popup's own rows (`OFF_MENU`) stay off it.
 
 ## The contexts
 
@@ -25,7 +26,7 @@ if (value.showPage) return "page";
 if (value.eventComposing) {
   return value.guestSuggestions ? "eventGuests" : value.eventDescriptionFocused ? "eventDescription" : "eventCompose";
 }
-if (value.composing) return "compose";
+if (value.composing) return value.recipientSuggestions ? "composeRecipients" : "compose";
 if (value.searchFocused) return "search";
 if (value.calendarVisible) return "calendar";
 if (value.currentView === "reader") return "reader";
@@ -119,8 +120,10 @@ Generated from `src/keys/keymap.ts`. `scripts/check-keys.ts` (`node scripts/chec
 | `calendarZoomIn` | `Ctrl++`, `Ctrl+=` | calendar | Make hours taller in the day and week views |
 | `calendarZoomOut` | `Ctrl+-` | calendar | Make hours shorter in the day and week views |
 | `calendarZoomReset` | `Ctrl+0` | calendar | Return to the automatic hour height |
-| `send` | `Ctrl+Return`, `Ctrl+Enter` | compose | Send |
+| `send` | `Ctrl+Return`, `Ctrl+Enter` | compose+composeRecipients | Send |
 | `saveEvent` | `Return`, `Enter`, `Ctrl+Return`, `Ctrl+Enter` | eventCompose+eventDescription | Save and close the event |
+| `recipientNext` | `Down` | composeRecipients | Next recipient suggestion |
+| `recipientPrevious` | `Up` | composeRecipients | Previous recipient suggestion |
 | `guestNext` | `Down` | eventGuests | Next guest suggestion |
 | `guestPrevious` | `Up` | eventGuests | Previous guest suggestion |
 | `guestChoose` | `Return`, `Enter` | eventGuests | Choose guest suggestion |
@@ -129,7 +132,7 @@ Generated from `src/keys/keymap.ts`. `scripts/check-keys.ts` (`node scripts/chec
 | `goMailbox` | `Ctrl+1`, `Ctrl+2`, `Ctrl+3`, `Ctrl+4`, `Ctrl+5`, `Ctrl+6`, `Ctrl+7`, `Ctrl+8`, `Ctrl+9` | mail | Go to that mailbox |
 | `goAccount` | `Alt+1`, `Alt+2`, `Alt+3`, `Alt+4`, `Alt+5`, `Alt+6`, `Alt+7`, `Alt+8`, `Alt+9`, `Alt+0` | mail+calendar | Go to that email account |
 | `switchAccount` | `Alt+A` | mail | Switch account |
-| `askAgent` | `Alt+G` | mail+compose | Ask AI about the message or draft |
+| `askAgent` | `Alt+G` | mail+compose+composeRecipients | Ask AI about the message or draft |
 | `assistantSend` | `Return`, `Enter`, `Ctrl+Return`, `Ctrl+Enter` | assistant+assistantCommands | Send the AI message |
 | `assistantCommandNext` | `Down` | assistantCommands | Next command |
 | `assistantCommandPrevious` | `Up` | assistantCommands | Previous command |
@@ -185,7 +188,7 @@ Held Ctrl is read in `src/shell/Shell.tsx` off the window's raw key-down and key
 `Escape` is the only bare key bound everywhere, because it is the way out of
 everywhere. With rows ticked and the list on screen — alone, or beside the
 reader in a wide window — it unticks them first and goes nowhere; the next
-press goes back. Where it goes is not decided by the key: the window keeps a history of the places it has been — a stack ruled by `src/app/navigation.ts` and kept in `src/app/store.ts` — and `Escape` (`goBack` in `src/keys/router.ts`), like every Back bar, ends in `back()`, which pops one entry. A draft, the event form and the shortcut sheet are
+press goes back. Where it goes is not decided by the key: the window keeps a history of the places it has been — a stack ruled by `src/app/navigation.ts` and kept in `src/app/store.ts` — and `Escape` (`goBack` in `src/keys/router.ts`), like every Back bar, ends in `back()`, which pops one entry. The one Back that is not a history step is the phone's calendar bar: the calendar is a root beside the list, so its Back opens the mail, as a mailbox row in the sidebar does. A draft, the event form and the shortcut sheet are
 entries too, so the sheet closes before the message under it, and a reply
 raised from the list returns to the list, not to the message it opened on the
 way. On the root, `back()` clears a search if there is one and otherwise closes
@@ -265,8 +268,9 @@ A mouse with a back button takes the same step `Escape` takes — `goBack()`, so
 1. Add a row to `BINDINGS` in `src/keys/keymap.ts`. Name the contexts it means something in — that is the guard, and there is no other. A `display` string is how the sheet shows a range instead of enumerating every key.
 2. Answer its id with `registerCommand(id, ({ slot }) => ...)` from `src/keys/commands.ts`, in the feature that owns the action, or in `SHELL` in `src/keys/router.ts` when it is navigation. `slot` is which of the row's keys fired, which is how a row of several keys tells them apart — read it, never parse the sequence.
 3. Add the row to the table above. `node scripts/check-keys.ts` fails if you forget.
+4. Give it an item in `src/shell/menuBar.ts` (`command(label, id)`) under the menu people would look in. `src/shell/menuBar.test.ts` fails if a row is missing.
 
-That is all. The shortcut sheet and the status hints pick it up on their own.
+The shortcut sheet and the status hints pick it up on their own.
 
 ## Not here
 

@@ -7,7 +7,7 @@
 // changes its subject and body. A suggested event is a guess: "Add" opens the
 // calendar's editor filled with it, and nothing is written to any calendar
 // until the owner presses Save there.
-import { computed, effect, signal, untracked } from "nsh";
+import { cleanup, computed, effect, signal, untracked } from "nsh";
 import { app } from "../../app/store";
 import { call } from "../../backend/client";
 import { listStore } from "../list/store";
@@ -50,15 +50,15 @@ export async function replyEnvelope(accountId: string, messageId: string): Promi
   const account = app.accounts().find((a) => a.id === accountId);
   if (!message || !account) return null;
   const host = composeHost();
-  const aliases = host.aliasesFor(accountId);
   let identities: { accountId?: string; email?: string }[] = [];
   try {
-    identities = (await host.identities()).filter((i: any) => String(i.accountId) === accountId);
+    identities = await host.identities(accountId);
   } catch {
     // Without the backend's list the account's own address and aliases still count.
   }
   // The open message may have changed while the identities were read.
   if (!openMessage(accountId, messageId)) return null;
+  const aliases = host.aliasesFor(accountId);
   const own = [{ email: account.email }, ...aliases, ...identities];
   const recipients = replyFields(message, "reply", own);
   const addressed = recipients.outgoing ? [message.from] : [...(message.to || []), ...(message.cc || [])];
@@ -213,6 +213,11 @@ let suggesting = false;
 export function useEventSuggestions() {
   if (suggesting) return;
   suggesting = true;
+  // Its effects end when the reader unmounts (Settings, compose, Calendar):
+  // the next mount starts them again.
+  cleanup(() => {
+    suggesting = false;
+  });
   reader.onAddSuggestion = (suggestion) => void add(suggestion);
   reader.onDismissSuggestion = (key) => dismiss(key);
   // The look the runner lists for the open message is the card.

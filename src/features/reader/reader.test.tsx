@@ -18,7 +18,15 @@ function backend(log: { method: string; params: any }[], resource: Record<string
     "omamail-native": {
       "Backend.request": (method: string, params: any) => {
         log.push({ method, params });
-        if (answers[method]) return { result: answers[method](params) };
+        if (answers[method]) {
+          try {
+            return { result: answers[method](params) };
+          } catch (problem) {
+            // An RPC error object thrown by an answer is the backend's own refusal.
+            if (problem && typeof problem === "object" && "code" in problem) return { error: problem };
+            throw problem;
+          }
+        }
         if (method === "reader.open") return { result: resource };
         if (method === "message.compose") return { result: { raw: "UkFX", threadId: params?.fields?.threadId ?? "", draftId: "" } };
         // The backend's real shape: opening stores in a fresh private directory
@@ -50,23 +58,44 @@ function backend(log: { method: string; params: any }[], resource: Record<string
 
 async function openReader(storage: Record<string, string> = {}, resource: Record<string, unknown> = RESOURCE, answers: Answers = {}, windowJson?: string) {
   const log: { method: string; params: any }[] = [];
-  const app = await open("./testing/ReaderHarness.tsx", { modules: backend(log, resource, answers, windowJson), width: 900, height: 760, storage });
+  const app = await open("./testing/ReaderHarness.tsx", { modules: backend(log, resource, answers, windowJson), width: 900, height: 760, platform: "linux", storage });
   await app.waitFor("text:Quarterly report");
   return { app, log };
 }
 
-test("a message opens on its reading, header first, with nothing remote fetched", async () => {
+test("a message opens on its reading, header first, and asks for every picture", async () => {
   const { app, log } = await openReader();
   await app.waitFor("text:Reading body");
   expect(app.shows("text:Ann Lee <ann@example.com>")).toBe(true);
   expect(app.shows("text:To: jane@example.com")).toBe(true);
   expect(app.shows("text:Nov 27, 2026 09:30")).toBe(true);
-  expect(app.shows("text:2 images are blocked: loading them tells the sender this message was opened")).toBe(true);
+  expect(app.shows("id:notice-blocked-images")).toBe(false);
   const opened = log.filter((r) => r.method === "reader.open");
   expect(opened.length).toBe(2);
-  expect(opened[0].params).toMatchObject({ accountId: "jane@example.com", id: "m1", cacheOnly: true, options: { allowRemoteImages: false, withReader: true } });
+  expect(opened[0].params).toMatchObject({ accountId: "jane@example.com", id: "m1", cacheOnly: true, options: { allowRemoteImages: true, withReader: true, maxImages: 256 } });
   expect(opened[1].params.cacheOnly).toBe(false);
-  expect(log.some((r) => r.method === "public.image")).toBe(false);
+});
+
+test("the recipients fold into one line until asked, and the choice is remembered", async () => {
+  const { app } = await openReader();
+  await app.waitFor("id:reader-recipients-summary");
+  expect(app.shows("id:reader-to")).toBe(false);
+  expect(app.shows("label:Show details")).toBe(true);
+  await app.press("id:reader-details");
+  await app.waitFor("id:reader-to");
+  expect(app.shows("id:reader-recipients-summary")).toBe(false);
+  expect(app.shows("text:Nov 27, 2026 09:30")).toBe(true);
+  await app.waitUntil(() => windowFile().includes('"headerDetails":true'));
+  await app.press("id:reader-details");
+  await app.waitFor("id:reader-to", { state: "gone" });
+  await app.waitUntil(() => windowFile().includes('"headerDetails":false'));
+});
+
+test("a remembered open header opens with every recipient line", async () => {
+  const { app } = await openReader({}, RESOURCE, {}, JSON.stringify({ headerDetails: true }));
+  await app.waitFor("id:reader-to");
+  expect(app.shows("id:reader-recipients-summary")).toBe(false);
+  expect(app.shows("label:Hide details")).toBe(true);
 });
 
 test("the mode picker switches the body and remembers the choice", async () => {
@@ -78,22 +107,22 @@ test("the mode picker switches the body and remembers the choice", async () => {
   await app.waitUntil(() => windowFile().includes('"bodyMode":"plain"'));
 });
 
-test("Show images grants this message only, through the backend's worker", async () => {
+test("remote images load on open, through the backend's worker", async () => {
   const { app, log } = await openReader();
-  await app.press("text:Show images");
   await app.waitUntil(() => log.some((r) => r.method === "public.image"));
   const fetched = log.find((r) => r.method === "public.image")!;
   expect(fetched.params).toEqual({ url: "https://cdn.example.com/a.png" });
-  const rendered = log.filter((r) => r.method === "reader.render");
-  expect(rendered[0].params).toMatchObject({ accountId: "jane@example.com", id: "m1", readerKey: "k1", options: { allowRemoteImages: true } });
-  await app.waitFor("text:2 images are blocked: loading them tells the sender this message was opened", { state: "gone" });
-  expect(windowFile().includes('"alwaysShowImages":true')).toBe(false);
+  expect(app.shows("text:Show images")).toBe(false);
 });
 
-test("Always show is the standing answer", async () => {
-  const { app } = await openReader();
-  await app.press("text:Always show");
-  await app.waitUntil(() => windowFile().includes('"alwaysShowImages":true'));
+test("images the worker could not fetch are reported, not dropped silently", async () => {
+  const { app, log } = await openReader({}, RESOURCE, {
+    "public.image": () => {
+      throw new Error("public_destination_refused");
+    },
+  });
+  await app.waitUntil(() => log.some((r) => r.method === "public.image"));
+  await app.waitFor("text:1 image could not be loaded");
 });
 
 test("a link opens only after the real address was shown and accepted", async () => {
@@ -116,6 +145,25 @@ test("a one-click list is left with one POST, and says so", async () => {
   await app.press("text:Unsubscribe");
   await app.waitFor("text:Unsubscribed from this list");
   expect(log.find((r) => r.method === "public.unsubscribe")!.params).toEqual({ url: "https://lists.example.com/u?x=1" });
+});
+
+test("a one-click POST that fails says why and offers the list's page next", async () => {
+  const { app, log } = await openReader({}, RESOURCE, {
+    "public.unsubscribe": () => {
+      throw { code: -32000, message: "public_destination_refused" };
+    },
+  });
+  await app.press("text:Unsubscribe");
+  await app.waitUntil(() => log.some((r) => r.method === "public.unsubscribe"));
+  // The reason goes to the window's status line, which this harness does not
+  // draw (its sentence is covered in unsubscribe.test.ts). The same header's
+  // URL is now a page to open, and the notice says so.
+  await app.waitFor("text:Unsubscribing opens this sender's page in a browser");
+  app.onDialog((dialog) => (dialog.buttons.includes("Open link") ? "Open link" : null));
+  await app.press("text:Unsubscribe...");
+  await app.waitUntil(() => app.openedUrls().length > 0);
+  expect(app.openedUrls()).toEqual(["https://lists.example.com/u?x=1"]);
+  await app.waitFor("text:The unsubscribe page is open in your browser");
 });
 
 test("attachments fold under their count", async () => {
@@ -280,4 +328,96 @@ test("at 100% the bar shows no zoom; a zoomed-in body shows its percentage", asy
   await app.waitFor("id:reader-zoom");
   expect(app.shows("text:125%")).toBe(true);
   expect(app.spanStyle("text:Reading body").fontSize).toBe(19);
+});
+
+// Gmail lists messages, so a reply's saved draft would otherwise be invisible
+// from the message it answers. The reader asks for the thread's drafts once.
+const THREADED = { ...RESOURCE, nativeSummary: { ...RESOURCE.nativeSummary, threadId: "t1" } };
+
+test("a Gmail message shows its thread's saved draft and opens it to continue", async () => {
+  const answers: Answers = {
+    "gmail.threadDrafts": () => ({ drafts: [{ id: "d1", snippet: "Thanks Ann, I'll review it tonight", internalDate: Date.now() - 60000 }] }),
+  };
+  const { app, log } = await openReader({}, THREADED, answers);
+  await app.waitFor("text:Your draft in this thread");
+  expect(app.shows("text:Thanks Ann, I'll review it tonight")).toBe(true);
+  const asked = log.filter((r) => r.method === "gmail.threadDrafts");
+  expect(asked.length).toBe(1);
+  expect(asked[0].params).toEqual({ accountId: "jane@example.com", threadId: "t1" });
+  await app.press("text:Continue editing");
+  await app.waitUntil(() => log.some((r) => r.method === "gmail.read" && r.params?.id === "d1"));
+});
+
+test("a thread without drafts shows no draft card", async () => {
+  const { app, log } = await openReader({}, THREADED, { "gmail.threadDrafts": () => ({ drafts: [] }) });
+  await app.waitFor("text:Reading body");
+  await app.waitUntil(() => log.some((r) => r.method === "gmail.threadDrafts"));
+  expect(app.shows("testID:threadDrafts")).toBe(false);
+});
+
+test("a draft opened itself does not ask for its thread's drafts", async () => {
+  const draft = { ...THREADED, nativeSummary: { ...THREADED.nativeSummary, isDraft: true } };
+  const { app, log } = await openReader({}, draft, { "gmail.threadDrafts": () => ({ drafts: [{ id: "m1", snippet: "Self" }] }) });
+  await app.waitFor("text:Reading body");
+  expect(log.some((r) => r.method === "gmail.threadDrafts")).toBe(false);
+  expect(app.shows("testID:threadDrafts")).toBe(false);
+});
+
+test("other providers never ask Gmail for thread drafts", async () => {
+  const { app, log } = await openReader({ "harness.provider": "imap" }, THREADED);
+  await app.waitFor("text:Reading body");
+  expect(log.some((r) => r.method === "gmail.threadDrafts")).toBe(false);
+});
+
+test("picture attachments show a thumbnail strip without fetching over the network", async () => {
+  const withPictures = {
+    ...RESOURCE,
+    nativeContent: {
+      ...(RESOURCE.nativeContent as Record<string, unknown>),
+      attachments: [
+        { attachmentId: "att-photo", filename: "photo.jpg", mimeType: "image/jpeg", size: 2048 },
+        { attachmentId: "att-heic", filename: "IMG_0001.HEIC", mimeType: "image/heic", size: 2048 },
+        { attachmentId: "att-pdf", filename: "notes.pdf", mimeType: "application/pdf", size: 2048 },
+        { attachmentId: "att-big", filename: "camera.jpg", mimeType: "image/jpeg", size: 9 * 1024 * 1024 },
+      ],
+    },
+  };
+  const { app, log } = await openReader({}, withPictures, {
+    "attachment.image": (params) => (params?.attachmentId === "att-photo" ? { data: TINY_PNG } : null),
+  });
+  await app.waitFor("id:attachment-thumbnails");
+  await app.waitFor("id:attachment-thumbnail-image-0");
+  expect(app.shows("id:attachment-thumbnail-type-1")).toBe(true);
+  expect(app.shows("id:attachment-thumbnail-type-2")).toBe(true);
+  expect(app.shows("id:attachment-thumbnail-3")).toBe(false);
+  const asked = log.filter((r) => r.method === "attachment.image");
+  expect(asked.length).toBe(1);
+  expect(asked[0].params).toEqual({ accountId: "jane@example.com", id: "m1", attachmentId: "att-photo" });
+  expect(log.some((r) => r.method === "gmail.attachment" || r.method === "imap.attachment")).toBe(false);
+  await app.press("id:attachment-thumbnail-0");
+  await app.waitFor("id:image-viewer");
+});
+
+test("thumbnails show type tiles when the cached message lacks bytes and never fetch", async () => {
+  const withUnavailable = {
+    ...RESOURCE,
+    nativeContent: {
+      ...(RESOURCE.nativeContent as Record<string, unknown>),
+      attachments: [
+        { attachmentId: "att-1", filename: "one.png", mimeType: "image/png", size: 2048 },
+        { attachmentId: "att-2", filename: "two.jpg", mimeType: "image/jpeg", size: 2048 },
+      ],
+    },
+  };
+  const { app, log } = await openReader({}, withUnavailable, {
+    "attachment.image": () => {
+      throw { code: -32000, message: "attachment_image_unavailable" };
+    },
+  });
+  await app.waitFor("id:attachment-thumbnails");
+  await app.waitUntil(() => log.filter((r) => r.method === "attachment.image").length === 2);
+  expect(app.shows("id:attachment-thumbnail-type-0")).toBe(true);
+  expect(app.shows("id:attachment-thumbnail-type-1")).toBe(true);
+  expect(app.shows("id:attachment-thumbnail-image-0")).toBe(false);
+  expect(log.some((r) => r.method === "gmail.attachment" || r.method === "imap.attachment")).toBe(false);
 });

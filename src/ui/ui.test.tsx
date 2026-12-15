@@ -1,5 +1,6 @@
 // The ui layer: its pure rules, and its controls' behavior in the gallery.
 // Behavior only: the look is checked on screenshots of the gallery.
+import { platform } from "nsh";
 import { expect, open, test } from "nsh/test";
 import { chordLabel, isApple, keyCaps } from "./Kbd";
 import { restingIndex, rovingMove } from "./roving";
@@ -10,12 +11,16 @@ import { isResetPress } from "./SplitPane";
 import { cx } from "./tokens";
 import { iconKeyFor } from "./Icon";
 import { quickActionsA11y } from "./Row";
-import { parseOmarchyFont } from "./font";
+import { DEFAULT_BASE_SIZE, parseOmarchyFont } from "./font";
 import { completeOmarchy, INK, MONO_FALLBACK, OMARCHY_FALLBACK, ownTheme, PAPER, ROLES } from "./theme";
 import themeFile from "../../theme.json";
 
 const GALLERY = "./GalleryApp.tsx";
-const SIZE = { width: 900, height: 2600 };
+// The gallery as a desktop draws it: base 14 (mobile defaults to 16).
+const SIZE = { width: 900, height: 2600, platform: "linux" as const };
+// A desktop window as tall as a screen: a dialog centres in what is shown,
+// and a 2600pt desktop window is clipped well above its middle.
+const DIALOG_SIZE = { ...SIZE, height: 700 };
 
 test("badgeText writes nothing for none and caps large counts", () => {
   expect(badgeText(0)).toBe("");
@@ -180,9 +185,9 @@ test("structural dividers are subtle on ink and paper and the border on Omarchy"
   expect(fill("swatch-border").startsWith("#232838")).toBe(true);
   await app.press("id:theme-light");
   await app.waitUntil(() => fill("swatch-divider").startsWith("#e9e9e4"));
-  expect(fill("swatch-border").startsWith("#d9dae0")).toBe(true);
+  expect(fill("swatch-border").startsWith("#d9d9d2")).toBe(true);
   await app.press("id:theme-omarchy");
-  await app.waitUntil(() => !fill("swatch-border").startsWith("#d9dae0") && fill("swatch-divider") === fill("swatch-border"));
+  await app.waitUntil(() => !fill("swatch-border").startsWith("#d9d9d2") && fill("swatch-divider") === fill("swatch-border"));
 });
 
 test("the first frame already has every role (no gap at startup)", async () => {
@@ -292,7 +297,7 @@ test("a controlled context menu opens and closes from the app", async () => {
 });
 
 test("a choice dialog reports the answer or a cancel", async () => {
-  const app = await open(GALLERY, SIZE);
+  const app = await open(GALLERY, DIALOG_SIZE);
   await app.waitFor("id:close-draft");
   await app.press("id:close-draft");
   await app.waitFor("Save this draft?");
@@ -324,10 +329,12 @@ test("Omarchy's font settings are read leniently", () => {
     family: "JetBrainsMono Nerd Font",
     baseSize: 16,
   });
-  // Off Omarchy the native side returns {}; junk is the default too.
-  expect(parseOmarchyFont({})).toEqual({ family: null, baseSize: 14 });
-  expect(parseOmarchyFont({ family: "", baseSize: 400 })).toEqual({ family: null, baseSize: 14 });
-  expect(parseOmarchyFont(null)).toEqual({ family: null, baseSize: 14 });
+  // Off Omarchy the native side returns {}; junk is the default too: 14 on
+  // desktops, 16 on mobile (this process's own platform decides which).
+  expect(DEFAULT_BASE_SIZE).toBe(platform.desktop ? 14 : 16);
+  expect(parseOmarchyFont({})).toEqual({ family: null, baseSize: DEFAULT_BASE_SIZE });
+  expect(parseOmarchyFont({ family: "", baseSize: 400 })).toEqual({ family: null, baseSize: DEFAULT_BASE_SIZE });
+  expect(parseOmarchyFont(null)).toEqual({ family: null, baseSize: DEFAULT_BASE_SIZE });
 });
 
 /** The gallery heading's size (a 16pt pane title) at base `base`. */
@@ -351,12 +358,12 @@ test("the base size scales text and controls, and 14 draws them as designed", as
   expect(app.layout("id:close-draft")!.height).toBe(before);
 });
 
-test("a fixed list row is 96 with a detail and 74 without, and reserves no actions lane", async () => {
+test("a fixed list row is 80 with a detail and 58 without, and reserves no actions lane", async () => {
   const app = await open(GALLERY, SIZE);
   await app.waitFor("id:row-lane");
-  // row-lane has no detail line (74); row-lane-empty has no quick actions, and a detail (96).
-  expect(app.layout("id:row-lane")!.height).toBe(74);
-  expect(app.layout("id:row-lane-empty")!.height).toBe(96);
+  // row-lane has no detail line (58); row-lane-empty has no quick actions, and a detail (80).
+  expect(app.layout("id:row-lane")!.height).toBe(58);
+  expect(app.layout("id:row-lane-empty")!.height).toBe(80);
   // Both titles start alike, and the times end on the same trailing edge
   // whether or not the row has quick actions.
   expect(app.layout("text:Quick actions over the time on hover")!.x).toBe(app.layout("text:No actions: the time ends on the edge")!.x);
@@ -418,13 +425,13 @@ test("a nav row is activated by Return and Space from the keyboard", async () =>
 });
 
 test("siblings of a folded nav row line up their icons; a key cap is named", async () => {
-  const app = await open(GALLERY, SIZE);
+  const app = await open(GALLERY, { ...SIZE, platform: "macos" });
   await app.waitFor("id:nav-long");
   const iconX = (id: string) => app.layout(`id:${id} >> text:${id === "nav-long" ? "Clients and their long project names" : id === "nav-clients" ? "Clients" : "Projects (folder)"}`)!.x;
   expect(Math.abs(iconX("nav-clients") - iconX("nav-long"))).toBeLessThan(1);
   expect(Math.abs(iconX("nav-projects") - iconX("nav-long"))).toBeLessThan(1);
   // The slot's key is the whole chord, never a bare digit.
-  const chord = isApple() ? "⌘3" : "Ctrl+3";
+  const chord = "⌘3";
   expect(app.accessibility("id:nav-archive")?.label).toBe(`Archive, ${chord}`);
   expect(app.accessibility("id:nav-archive-key")?.label).toBe(chord);
 });
@@ -613,7 +620,7 @@ test("a selected row keeps its fill under the pointer", async () => {
 
 
 test("menus, fields, selects and dialogs follow the base size", async () => {
-  const app = await open(GALLERY, SIZE);
+  const app = await open(GALLERY, DIALOG_SIZE);
   await app.waitFor("id:theme-select");
   const at = async (base: "14" | "16") => {
     await app.press("text:" + base);
@@ -793,12 +800,28 @@ test("a select's check sits in a fixed lane: every item's lane lines up, chosen 
   await app.press("id:theme-select");
   await app.waitFor("Same as the desktop");
   const lanes = ["system", "light", "dark"].map((v) => app.layout(`id:theme-select-check-${v}`)!);
-  for (const lane of lanes) {
+  const labels = ["Same as the desktop", "Light", "Dark"];
+  for (const [i, lane] of lanes.entries()) {
     expect(Math.abs(lane.x - lanes[0].x)).toBeLessThan(0.5);
     expect(Math.round(lane.width)).toBe(16);
+    // On the label's line, not wrapped under it, and ending the row 12pt in.
+    const row = app.layout(`role:option[${labels[i]}]`)!;
+    const label = app.layout(`role:option[${labels[i]}] >> text:${labels[i]}`)!;
+    expect(Math.abs(lane.y + lane.height / 2 - (label.y + label.height / 2))).toBeLessThan(1);
+    expect(Math.abs(row.x + row.width - 12 - (lane.x + lane.width))).toBeLessThan(1);
   }
   expect(app.viewStyle("id:theme-select-check-dark")!.opacity).toBe(1);
   expect(app.viewStyle("id:theme-select-check-light")!.opacity).toBe(0);
+  // At base 16 the row's padding grows with it, and the check still ends it.
+  await app.keyboard.press("Escape");
+  await app.waitFor("Same as the desktop", { state: "gone" });
+  await app.press("text:16");
+  await app.waitUntil(() => app.spanStyle("text:ui layer").fontSize === titleAt(16));
+  await app.press("id:theme-select");
+  await app.waitFor("Same as the desktop");
+  const row = app.layout("role:option[Light]")!;
+  const lane = app.layout("id:theme-select-check-light")!;
+  expect(Math.abs(row.x + row.width - (12 * 16) / 14 - (lane.x + lane.width))).toBeLessThan(1);
 });
 
 test("a titled notice sets its title on its top hairline, keeps its tone icon and alert role", async () => {

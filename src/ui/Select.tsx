@@ -14,8 +14,9 @@ import { signal, Text, View } from "nsh";
 import { trackOverlay } from "./overlays-stack";
 import { Select as BaseSelect } from "nsh/base";
 import { controlHeight } from "./Controls";
-import { FieldLabel } from "./Field";
+import { ControlFill, FieldLabel, PopupAlign } from "./Field";
 import { scaled } from "./font";
+import { GLASS, glassStyle, surfaceClass } from "./Glass";
 import { Icon } from "./Icon";
 import { cx, HEIGHT, RADIUS, TYPE, type Size } from "./tokens";
 
@@ -45,10 +46,14 @@ export interface SelectProps {
   disabled?: boolean;
   /** Draws the danger border. */
   invalid?: boolean;
+  /** No border or fill: a line of a form that draws its own rules (a phone's compose). */
+  plain?: boolean;
   /** What the choice is about, for screen readers (`"Theme"`); else the label of the Field around it. */
   accessibilityLabel?: string | null;
   /** The user chose an item: its `value`. */
   onChange?: (event: { value: string }) => void;
+  /** The edge of the trigger the list lines up with; else `PopupAlign` (a settings row's end), else the start. */
+  align?: "start" | "end";
   testID?: string;
   class?: string;
 }
@@ -62,6 +67,9 @@ const TEXT_OF: Record<Size, () => string> = {
 /** One value from a list: a trigger that opens it. */
 export function Select(props: SelectProps) {
   const field = FieldLabel();
+  const rowAlign = PopupAlign();
+  // Under a settings row's words on a narrow page, the trigger takes the row's width.
+  const fill = ControlFill();
   // The select's own choice while the app does not hold `value`.
   const own = signal<string | null>(null);
   const chosen = () => (props.value !== undefined ? props.value : own());
@@ -72,11 +80,19 @@ export function Select(props: SelectProps) {
   // Open, for the overlay stack (a select inside a dialog closes first on Escape).
   const listOpen = signal(false);
   trackOverlay(listOpen);
+  // The popup is as wide as the trigger at least; a label wider than that
+  // widens it up to 320pt, and past that it is cut with an ellipsis.
+  const triggerWidth = signal(0);
+  const popupWidth = () => Math.max(triggerWidth(), scaled(Math.min(320, Math.max(160, 7.5 * longest() + 56))));
+  // What a row's content gets: the popup less its hairlines, its 4pt padding
+  // and the row's 12pt sides. The item hosts what renderItem draws in a box
+  // that only wraps its content, so the row is given its width outright.
+  const rowWidth = () => popupWidth() - 2 - 2 * scaled(4) - 2 * scaled(12);
   return (
     <BaseSelect
       onOpenChange={(e) => listOpen.set(e.open)}
       testID={props.testID}
-      class={cx("self-start", props.class ?? "")}
+      class={cx(fill() ? "self-stretch" : "self-start", props.class ?? "")}
       items={props.items.map((item) => ({
         value: item.value,
         title: item.label,
@@ -90,14 +106,14 @@ export function Select(props: SelectProps) {
       disabled={!!props.disabled}
       accessibilityLabel={props.accessibilityLabel ?? field?.() ?? null}
       cover={false}
+      align={props.align ?? rowAlign}
       offset={scaled(4)}
-      popupClass={cx("p-1 border border-border bg-popover text-foreground shadow-md", RADIUS)}
-      // The popup is the trigger's width at least; a label wider than that
-      // widens it up to 320pt, and past that it is cut with an ellipsis.
-      popupStyle={{ minWidth: scaled(Math.min(320, Math.max(160, 7.5 * longest() + 56))) }}
+      popupClass={cx("p-1 text-foreground shadow-md", surfaceClass("border border-border bg-popover"), RADIUS)}
+      popupStyle={{ width: popupWidth(), ...(GLASS ? glassStyle(14) : {}) }}
       listStyle={{ maxHeight: scaled(240) }}
       renderItem={(item) => (
-        <>
+        // One line: the label, then the check's lane at the row's end.
+        <View class="flex-row items-center gap-2" style={{ width: rowWidth() }}>
           <Text class="flex-1 min-w-0 line-clamp-1">{item.title}</Text>
           {/* The check's lane: fixed, shown only on the chosen item, so labels never shift. */}
           <View
@@ -106,7 +122,7 @@ export function Select(props: SelectProps) {
           >
             <Icon name="check" size={14} class="text-primary" />
           </View>
-        </>
+        </View>
       )}
       itemClass={cx(
         "flex-row items-center gap-2 px-3 text-foreground",
@@ -129,15 +145,17 @@ export function Select(props: SelectProps) {
       }}
       trigger={
         <View
+          onLayout={(e) => triggerWidth.set(e.bounds.size.width)}
           class={cx(
-            "flex-row items-center gap-2 px-3 min-w-[160px] border bg-background",
-            props.invalid ? "border-danger" : "border-border hover:border-rule-strong",
+            "flex-row items-center gap-2 px-3 min-w-[160px] border",
+            props.plain ? "bg-transparent border-transparent" : "bg-background",
+            props.invalid ? "border-danger" : props.plain ? "" : "border-border hover:border-rule-strong",
             controlHeight(size()),
             RADIUS,
             "transition-colors duration-[120ms] motion-reduce:transition-none",
             "active:bg-surface-raised",
-            props.invalid ? "" : "focus-visible:border-primary aria-expanded:border-primary",
-            "disabled:border-border disabled:opacity-50",
+            props.invalid || props.plain ? "" : "focus-visible:border-primary aria-expanded:border-primary",
+            props.plain ? "disabled:opacity-50" : "disabled:border-border disabled:opacity-50",
           )}
         >
           <Text

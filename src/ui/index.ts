@@ -31,6 +31,8 @@ export {
   setThemeMode, themeMode, themeReady, defaultThemeMode, isOmarchyDesktop, setOmarchyDesktop, monoFamily,
   THEME_MODES, INK, PAPER, type ThemeMode,
 } from "./theme";
+export { touchUI, phoneDisplays, PHONE_DISPLAY } from "./touch";
+export { GLASS, GlassGroup, glassStyle, surfaceClass, type GlassGroupProps } from "./Glass";
 export { Kbd, KeyHints, keyCapLabel, keyCapParts, chordKeystroke, chordLabel, keyCaps, isApple, type KbdProps, type KeyHint, type KeyHintsProps } from "./Kbd";
 export { CountBadge, UnreadDot, badgeText, type CountBadgeProps, type UnreadDotProps } from "./Counts";
 export { SectionHeading, type SectionHeadingProps } from "./Section";
@@ -49,9 +51,18 @@ export { ControlledContextMenu, ChoiceDialog, type ControlledContextMenuProps, t
 export type { TextareaRef, IconName, ControlSize, ButtonVariant } from "nsh-omarchy";
 export { SplitHandle, resizedSize, SPLIT_STEP, type SplitHandleProps } from "./SplitHandle";
 export { PickerRow, type PickerRowProps } from "./PickerRow";
+export { SwipeRow, swipeOutcome, SWIPE_COMMIT, type SwipeRowProps, type SwipeAction } from "./SwipeRow";
 export { TextEditor, type TextEditorProps } from "./TextEditor";
 // Content renderers and refs features need without reaching past ui.
-export { TextView, type TextViewImage, type TextViewRef, type TextViewStyles } from "nsh/base";
+export {
+  TextView,
+  type TextViewClasses,
+  type TextViewCustomNode,
+  type TextViewDocument,
+  type TextViewImage,
+  type TextViewRef,
+  type TextViewStyles,
+} from "nsh/base";
 export type { InputRef as BaseInputRef } from "nsh";
 export type { InputRef } from "nsh-omarchy";
 export {
@@ -69,12 +80,12 @@ export { OverlayPanel, type OverlayPanelProps } from "./OverlayPanel";
 export { SettingSection, SettingRow, Hint, Disclosure, type SettingSectionProps, type SettingRowProps, type HintProps, type DisclosureProps } from "./Settings";
 export { Popover, HoverCard, type PopoverProps, type HoverCardProps } from "./Popover";
 export { ScrollBox, type ScrollBoxProps } from "./ScrollBox";
-export { Menu, ContextMenu, MenuItem, MenuLabel, MenuSeparator, KeyCaps, type MenuProps, type ContextMenuProps, type MenuItemProps } from "./Menu";
+export { Menu, ContextMenu, MenuItem, MenuLabel, MenuSeparator, MenuSubmenu, KeyCaps, type MenuProps, type ContextMenuProps, type MenuItemProps, type MenuSubmenuProps } from "./Menu";
 export { Stepper, type StepperProps } from "./Stepper";
 export { Titled, FinderPanel, type TitledProps, type TitledSurface, type FinderPanelProps } from "./Titled";
 export { StatusPill, type StatusPillProps, type StatusPillTone } from "./StatusPill";
 export { Dialog, AlertDialog, Sheet, type DialogProps, type AlertDialogProps, type SheetProps } from "./Dialog";
-export { Field, FieldLabel, type FieldProps } from "./Field";
+export { ControlFill, Field, FieldLabel, PopupAlign, type FieldProps } from "./Field";
 export { Select, type SelectProps, type SelectItem } from "./Select";
 
 // Input method composition (docs/DESIGN.md "Input methods"): the shell's

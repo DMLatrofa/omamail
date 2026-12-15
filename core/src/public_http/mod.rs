@@ -34,10 +34,47 @@ impl Resolve for PublicResolver {
 }
 
 fn checked_addresses(ips: Vec<IpAddr>) -> Result<Vec<SocketAddr>, &'static str> {
-    if ips.is_empty() || ips.iter().any(|ip| !is_public(*ip)) {
+    // Only checked addresses are handed to the connector, so an answer that is
+    // not routable to the public internet is dropped rather than failing the
+    // whole lookup: phones commonly return a mix (a fake-IP proxy's IPv4 next
+    // to its unique-local IPv6 twin, or a NAT64-synthesized answer next to a
+    // real one). The lookup is refused only when nothing usable remains.
+    let fake = ips.iter().any(|ip| is_fake_ip(*ip));
+    let usable: Vec<SocketAddr> = ips
+        .into_iter()
+        .filter(|ip| is_public(*ip) || (fake && is_fake_ip(*ip)) || is_public_nat64(*ip))
+        .map(|ip| SocketAddr::new(ip, 0))
+        .collect();
+    if usable.is_empty() {
         return Err("public_destination_refused");
     }
-    Ok(ips.into_iter().map(|ip| SocketAddr::new(ip, 0)).collect())
+    Ok(usable)
+}
+
+/// An address an IPv6-only network (iPhone on cellular, DNS64) synthesized
+/// for a public IPv4 host, in the well-known prefix 64:ff9b::/96. The gateway
+/// only translates it to the embedded IPv4, so it is as public as that is.
+/// Only a resolver answer may use it; a literal in a URL is still refused.
+fn is_public_nat64(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V6(v6) => {
+            let s = v6.segments();
+            s[..6] == [0x64, 0xff9b, 0, 0, 0, 0] && {
+                let o = v6.octets();
+                is_public(IpAddr::from([o[12], o[13], o[14], o[15]]))
+            }
+        }
+        _ => false,
+    }
+}
+
+/// The RFC 2544 benchmarking block, 198.18.0.0/15. Fake-IP proxies (Clash,
+/// mihomo, Surge, sing-box) answer every DNS query with an address from it and
+/// route the connection by name, so on those machines no answer is ever a
+/// global one. Only a resolver answer may use it: a literal address in a URL
+/// is still refused by `is_public`, since no proxy maps it back to a name.
+fn is_fake_ip(ip: IpAddr) -> bool {
+    matches!(ip, IpAddr::V4(ip) if ip.octets()[0] == 198 && matches!(ip.octets()[1], 18 | 19))
 }
 
 /// Conservative global-unicast policy, including transition mechanisms that
@@ -140,6 +177,22 @@ fn client() -> Result<&'static Client, &'static str> {
         .map_err(|error| *error)
 }
 
+/// The reason a request never got an answer, kept apart where the reader
+/// tells it apart: a refused lookup, a timeout, or anything else.
+fn send_failure(error: reqwest::Error) -> &'static str {
+    if error.is_timeout() {
+        return "public_http_timeout";
+    }
+    let mut source: Option<&(dyn std::error::Error + 'static)> = Some(&error);
+    while let Some(cause) = source {
+        if cause.to_string() == "public_destination_refused" {
+            return "public_destination_refused";
+        }
+        source = cause.source();
+    }
+    "public_http_failed"
+}
+
 pub struct Response {
     pub status: u16,
     pub content_type: String,
@@ -160,7 +213,7 @@ async fn execute(
                 .header("Content-Type", "application/x-www-form-urlencoded")
                 .body("List-Unsubscribe=One-Click");
         }
-        let mut response = request.send().await.map_err(|_| "public_http_failed")?;
+        let mut response = request.send().await.map_err(send_failure)?;
         let status = response.status().as_u16();
         let content_type = response
             .headers()

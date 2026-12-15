@@ -5,16 +5,16 @@
 // SettingsSidebar.qml. Every setting writes through its one owner (this
 // feature's store, the reader's prefs, the assistant's AI settings or the
 // account registry); nothing here keeps a copy.
-import { createMotion, reduceMotion, Scroll, signal, Text, View, type ViewRef } from "nsh";
+import { createMotion, platform, reduceMotion, Scroll, signal, Text, View, type ViewRef } from "nsh";
 import { app } from "../../app/store";
 import { pushKeyLayer } from "../../keys/commands";
 import { startAccounts } from "../accounts/startup";
-import { Button, cx, DISTANCE, enterRise, LINE, NavList, NavRow, scaled, useRovingFocus, SettingSection, sizedBox, TEXT } from "../../ui";
+import { Button, cx, DISTANCE, enterRise, LINE, NavList, NavRow, scaled, useRovingFocus, SettingSection, sizedBox, TEXT, touchUI } from "../../ui";
 import { IdentityFields, MailboxList, SignatureFields } from "./mailboxes";
 import {
   AiSection,
   AppearanceSection,
-  BackendSection,
+  GeneralSection,
   GoogleClientSection,
   openGoogleClientSetup,
   OpeningBehaviorSection,
@@ -29,11 +29,12 @@ import { settings } from "./store";
 import { dropDownSupported } from "../../shell/dropDown";
 import { AnalyticsSetting } from "../analytics";
 import { CalendarSettings } from "../calendar";
+import { ContactsSettings } from "./ContactsSettings";
 
 export { settings } from "./store";
 
 const SECTIONS = [
-  { id: "backend", title: "Mail backend" },
+  { id: "general", title: "General" },
   { id: "opening", title: "Opening behavior" },
   { id: "mailClient", title: "Default mail client" },
   { id: "appearance", title: "Appearance" },
@@ -42,6 +43,7 @@ const SECTIONS = [
   { id: "writing", title: "Writing" },
   { id: "mailboxes", title: "Mailboxes" },
   { id: "calendars", title: "Calendars" },
+  { id: "contacts", title: "Contacts" },
   { id: "oauth", title: "Google OAuth client" },
   { id: "ai", title: "AI" },
   { id: "privacy", title: "Privacy" },
@@ -54,11 +56,13 @@ export function SettingsPage() {
   startAccounts();
   void settings.load();
   const refs: Partial<Record<SectionId, ViewRef>> = {};
-  const current = signal<SectionId>("backend");
+  const current = signal<SectionId>("general");
   // Linux only: elsewhere the desktop owns the default mail app (docs/NSH-PORT.md).
   const hasMailClient = mailClientSupported();
   const hasDropDown = dropDownSupported();
   const wide = signal(true);
+  // A phone-width page (under 560pt, scaled): the column keeps 16pt sides instead of 24.
+  const narrow = signal(false);
   // The page rises in once, as every page does (DISTANCE.page); still under reduced motion.
   const motion = createMotion({ initial: reduceMotion() ? {} : { opacity: 0, translateY: DISTANCE.page } });
   if (!reduceMotion()) void motion.play(enterRise(DISTANCE.page));
@@ -85,10 +89,13 @@ export function SettingsPage() {
   // header across the page; under it the sections' rail on `muted` with a
   // hairline on its inner edge, and the rows in one scrolling column, px-6.
   return (
-    <View testID="settings-page" class="flex-1 bg-background" onLayout={(e) => wide.set(e.bounds.size.width >= scaled(760))}>
+    <View testID="settings-page" class="flex-1 bg-background" onLayout={(e) => {
+        wide.set(e.bounds.size.width >= scaled(760));
+        narrow.set(e.bounds.size.width < scaled(560));
+      }}>
       <View class={cx(sizedBox("h-11", "h", 44), "flex-row items-center gap-3 px-4 border-b", LINE.divider)}>
         <If when={app.nav().length > 1}>
-          <Button testID="settings-back" size="small" variant="ghost" icon="arrow-left" label="Back" onPress={() => app.back()} />
+          <Button testID="settings-back" size={touchUI() ? "large" : "small"} variant="ghost" icon="arrow-left" label="Back" onPress={() => app.back()} />
         </If>
         <Text testID="settings-title" role="header" class={cx(TEXT.title, "flex-1 line-clamp-1")}>
           Settings
@@ -116,10 +123,10 @@ export function SettingsPage() {
             </NavList>
           </View>
         </If>
-        <Scroll class="flex-1 min-w-0" contentClass="px-6 pb-6">
+        <Scroll class="flex-1 min-w-0" contentClass={cx(narrow() ? "px-4" : "px-6", "pb-6")}>
           <View class={cx("w-full", sizedBox("max-w-[720px]", "max-w", 720))} style={motion.style}>
-          <SettingSection testID="settings-section-backend" title="Mail backend" viewRef={ref("backend")}>
-            <BackendSection />
+          <SettingSection testID="settings-section-general" title="General" viewRef={ref("general")}>
+            <GeneralSection />
           </SettingSection>
           <If when={hasDropDown}>
             <SettingSection testID="settings-section-opening" title="Opening behavior" viewRef={ref("opening")}>
@@ -152,6 +159,9 @@ export function SettingsPage() {
           <View testID="settings-section-calendars" ref={ref("calendars")}>
             {/* Qt's "Advanced Google setup..." (clientSetupRequested) opened the Gmail setup. */}
             <CalendarSettings onClientSetup={() => openGoogleClientSetup()} />
+          </View>
+          <View testID="settings-section-contacts" ref={ref("contacts")}>
+            <ContactsSettings />
           </View>
           <SettingSection testID="settings-section-oauth" title="Google OAuth client" viewRef={ref("oauth")}>
             <GoogleClientSection />

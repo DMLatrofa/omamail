@@ -1,13 +1,12 @@
-// The general sections of Settings: the mail backend, appearance, reading,
+// The general sections of Settings: version and diagnosis, appearance, reading,
 // notifications, writing's undo window, AI, keyboard and the Google client.
 // Port of components/SettingsPage.qml, BackendSetup.qml and AiSettings.qml.
 import { appInfo, cleanup, signal, Text, View } from "nsh";
 import { MailClient } from "omamail-native";
 import { app } from "../../app/store";
-import { call } from "../../backend/client";
 import { AGENTS } from "../../mail/agent/options";
 import * as Google from "../../mail/providers/google";
-import { Button, Checkbox, cx, Hint, SettingRow, Input, SegmentedControl, Select, Stepper, TEXT, toast } from "../../ui";
+import { Button, Checkbox, cx, Switch, Hint, SettingRow, Input, SegmentedControl, Select, Stepper, TEXT, toast } from "../../ui";
 import { diagnose } from "../assistant";
 import { googleClient } from "../accounts/flows";
 import { checkForUpdates } from "../../shell/updates";
@@ -15,29 +14,12 @@ import { accountsStore } from "../../mail/accounts-store";
 import * as Model from "./model";
 import { prepareEmailShortcut, settings } from "./store";
 
-// ---------------------------------------------------------------- backend
+// ---------------------------------------------------------------- general
 
-export function BackendSection() {
-  const state = signal<"checking" | "ready" | "failed">("checking");
-  const version = signal("");
-  const apiVersion = signal(0);
+/** The app's version and updates, and the diagnosis report. The mail library
+ * runs in process, so there is no separate backend to report on. */
+export function GeneralSection() {
   const diagnosing = signal(false);
-  let live = true;
-  cleanup(() => (live = false));
-
-  async function check() {
-    state.set("checking");
-    try {
-      const info = await call<any>("system.info", {});
-      if (!live) return;
-      version.set(String(info?.version ?? ""));
-      apiVersion.set(Number(info?.apiVersion) || 0);
-      state.set("ready");
-    } catch {
-      if (live) state.set("failed");
-    }
-  }
-  void check();
 
   async function runDiagnosis() {
     diagnosing.set(true);
@@ -46,33 +28,16 @@ export function BackendSection() {
     toast({ title: notice });
   }
 
-  const status = () =>
-    state() === "checking"
-      ? "Checking the mail backend"
-      : state() === "ready"
-        ? "Bundled backend " + version() + " is ready."
-        : "The bundled mail backend could not start.";
-
   return (
     <View>
-      <SettingRow
-        testID="backend-status"
-        title={status()}
-        description="Included with this app. Reinstall this version if the bundled backend is missing or damaged."
-      >
-        <Button
-          testID="backend-refresh"
-          size="small"
-          label="Retry"
-          disabled={state() === "checking"}
-          onPress={() => void check()}
-        />
-      </SettingRow>
       <SettingRow title="Version" description="Omamail checks for a new version at launch and asks before it updates.">
-        <Text testID="backend-version-label" class={cx(TEXT.caption, TEXT.mono)} accessibilityLiveRegion="polite">
-          {"Omamail " + (appInfo().version ?? "unknown") + (apiVersion() > 0 ? " · backend API " + apiVersion() : "")}
-        </Text>
-        <Button testID="settings-check-updates" size="small" label="Check for Updates..." onPress={() => checkForUpdates()} />
+        {/* One control group: under the words on a narrow page, the number stays beside its button. */}
+        <View class="flex-row items-center gap-6">
+          <Text testID="settings-version-label" class={cx(TEXT.caption, TEXT.mono)}>
+            {appInfo().version ?? "unknown"}
+          </Text>
+          <Button testID="settings-check-updates" size="small" label="Check for Updates..." onPress={() => checkForUpdates()} />
+        </View>
       </SettingRow>
       <SettingRow
         title="Diagnose"
@@ -114,8 +79,8 @@ export function AppearanceSection() {
 
 /**
  * An on / off setting as a row like every other: its name and what it means
- * on the left, the box on the right, so labels and controls keep the page's
- * two spines. The box is named by the title.
+ * on the left, a switch on the right (it takes effect at once), so labels and
+ * controls keep the page's two spines. The switch is named by the title.
  */
 function CheckRow(props: {
   testID: string;
@@ -125,8 +90,8 @@ function CheckRow(props: {
   onChange: (event: { checked: boolean }) => void;
 }) {
   return (
-    <SettingRow title={props.title} description={props.description} testID={props.testID + "-row"}>
-      <Checkbox
+    <SettingRow title={props.title} description={props.description} testID={props.testID + "-row"} compact>
+      <Switch
         testID={props.testID}
         label=""
         accessibilityLabel={props.title}
@@ -175,13 +140,6 @@ export function ReadingSection() {
           />
         </View>
       </SettingRow>
-      <CheckRow
-        testID="settings-always-show-images"
-        title="Always show remote images"
-        description="Loading an image tells its host that this address opened the message, and when"
-        checked={settings.alwaysShowImages()}
-        onChange={(e) => settings.setAlwaysShowImages(e.checked)}
-      />
       <CheckRow
         testID="settings-always-render-heavy"
         title="Always render heavy messages"

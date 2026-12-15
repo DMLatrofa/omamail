@@ -50,8 +50,8 @@ case "${1:-}" in
       *.desktop)
         # The release installer places the runner beside applications/.
         # Earlier installs may have an Exec entry without URI forwarding.
-        runner="${found%/applications/*}/omamail/Omamail"
-        if [ -x "$runner" ]; then exec "$runner" omamail://inbox/bar; fi
+        runner="${found%/applications/*}/omamail/Omamail/Omamail"
+        if [ -f "$runner" ] && [ -x "$runner" ]; then exec "$runner" omamail://inbox/bar; fi
         if command -v gtk-launch >/dev/null 2>&1; then exec gtk-launch "$DESKTOP_ID" omamail://inbox/bar; fi
         exec gio launch "$found" omamail://inbox/bar
         ;;

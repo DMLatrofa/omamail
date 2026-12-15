@@ -5,9 +5,8 @@
 // the backend methods and params those send.
 //
 // Nothing here fetches a sender's resource itself. Remote pictures go through
-// `public.image` (the backend's public-host worker) only after the person
-// said yes, for this message ("Show images") or for all of them ("Always
-// show"); everything that reaches the body is data the backend prepared.
+// `public.image` (the backend's public-host worker); every message shows its
+// pictures, and everything that reaches the body is data the backend prepared.
 import { batch, cleanup, computed, effect, openUrl, signal, untracked } from "nsh";
 import { openInboxLink } from "../../shell/dropDown";
 import { Backend } from "omamail-native";
@@ -54,6 +53,24 @@ export interface Rendered {
   revision: string;
   plainText: { text: string; images: string[]; bodyDirection: string } | null;
   reader: { empty: boolean; document: Html.HtmlNode | null; blockedImages: number; tooHeavy: boolean } | null;
+}
+
+/** A saved draft in the open message's thread (Gmail), shown under it. */
+export interface ThreadDraft {
+  id: string;
+  snippet: string;
+  date: Date | null;
+}
+
+/** `gmail.threadDrafts` as the reader shows it: other drafts than the open one. */
+export function threadDraftsFrom(answer: any, openSourceId: string): ThreadDraft[] {
+  const rows = Array.isArray(answer?.drafts) ? answer.drafts : [];
+  return rows
+    .filter((d: any) => d && typeof d.id === "string" && d.id !== "" && d.id !== openSourceId)
+    .map((d: any) => {
+      const ms = Number(d.internalDate) || 0;
+      return { id: d.id, snippet: String(d.snippet ?? ""), date: ms > 0 ? new Date(ms) : null };
+    });
 }
 
 export type ReaderSummary = Summary & {
@@ -123,6 +140,8 @@ const unsubscribeDone = signal("");
 const remoteAllowed = signal(false);
 const remoteData = signal<Record<string, string>>({});
 const remoteLoading = signal(false);
+/** Remote pictures the worker could not fetch for the open message. */
+const remoteFailed = signal(0);
 const forceRich = signal(false);
 const rsvpSending = signal(false);
 const rsvpFallback = signal(false);
@@ -131,6 +150,7 @@ const calendarDone = signal(false);
 const calendarMessage = signal("");
 const saving = signal<Record<string, true>>({});
 const suggestions = signal<EventSuggestion[]>([]);
+const threadDrafts = signal<ThreadDraft[]>([]);
 
 let serial = 0;
 let live = false;
@@ -170,9 +190,20 @@ function note(text: string) {
   app.setNotice(text);
 }
 
+// A newsletter easily carries more than the backend's default of 24 pictures;
+// the reader asks for its ceiling so the whole message shows.
+const MAX_IMAGES = 256;
+
 function readerOptions() {
   const allowed = untracked(() => remoteAllowed());
-  return { allowRemoteImages: allowed, remoteImageData: allowed ? untracked(() => remoteData()) : null, withReader: true };
+  // The sender's colours stay in the tree: Original paints its backgrounds as a browser does.
+  return {
+    allowRemoteImages: allowed,
+    remoteImageData: allowed ? untracked(() => remoteData()) : null,
+    withReader: true,
+    maxImages: MAX_IMAGES,
+    keepColors: true,
+  };
 }
 
 // ------------------------------------------------------------------ opening
@@ -193,9 +224,10 @@ function reset() {
     unsubscribe.set(Unsub.empty());
     unsubscribing.set(false);
     unsubscribeDone.set("");
-    remoteAllowed.set(untracked(() => readerPrefs.alwaysShowImages()));
+    remoteAllowed.set(true);
     remoteData.set({});
     remoteLoading.set(false);
+    remoteFailed.set(0);
     forceRich.set(false);
     rsvpSending.set(false);
     rsvpFallback.set(false);
@@ -204,8 +236,10 @@ function reset() {
     calendarMessage.set("");
     saving.set({});
     suggestions.set([]);
+    threadDrafts.set([]);
   });
   stopImages();
+  stopThumbnails();
 }
 
 function open(id: string) {
@@ -282,6 +316,7 @@ function apply(resource: any, cached: boolean, allowedAtRead: boolean, mine: num
     painted.set(true);
     error.set("");
   });
+  loadThreadDrafts(untracked(() => detail()) ?? {}, mine);
   const found = resource.cachedInvite || Calendar.fromPayload(resource.payload);
   if (found) invite.set(found);
   else if (!untracked(() => invite())) loadInvite(Calendar.pendingPart(resource.payload), mine);
@@ -299,6 +334,28 @@ function markOpenRead() {
 }
 
 /** Gmail describes the calendar part rather than sending it: one more read. */
+let draftsAskedFor = -1;
+
+/** Gmail lists messages, not conversations: ask once per open message
+ * whether its thread holds a saved draft, so the reader can offer it. */
+function loadThreadDrafts(summary: Partial<ReaderSummary>, mine: number) {
+  if (mine !== serial || draftsAskedFor === mine) return;
+  const at = owner();
+  const threadId = String(summary.threadId ?? "");
+  if (at.provider !== "gmail" || threadId === "" || summary.isDraft === true) return;
+  draftsAskedFor = mine;
+  call<any>("gmail.threadDrafts", { accountId: at.accountId, threadId }).then((answer) => {
+    if (mine !== serial) return;
+    threadDrafts.set(threadDraftsFrom(answer, at.sourceId));
+  }, () => {});
+}
+
+function continueThreadDraft(id: string) {
+  const at = owner();
+  if (at.accountId === "" || id === "") return;
+  openDraft({ accountId: at.accountId, draftId: id });
+}
+
 function loadInvite(part: any, mine: number) {
   if (!part || !part.body || !part.body.attachmentId) return;
   loadAttachmentData({ attachmentId: String(part.body.attachmentId) }).then((data) => {
@@ -331,7 +388,8 @@ function applyRendered(ready: Rendered) {
     render.set(ready);
     if (ready.plainText) plainImages.set(ready.plainText.images);
   });
-  if (untracked(() => remoteAllowed()) && !untracked(() => remoteLoading()) && ready.remoteImageSources.length > 0) {
+  // A pinned preview has no backend: it shows the pictures it was given.
+  if (!pinned && untracked(() => remoteAllowed()) && !untracked(() => remoteLoading()) && ready.remoteImageSources.length > 0) {
     setTimeout(prepareRemoteImages, 0);
   }
 }
@@ -402,6 +460,10 @@ function prepareRemoteImages() {
   const mine = ++imageSerial;
   remoteLoading.set(true);
   paintWait = PAINT_MIN;
+  const fail = (source: string, reason: string) => {
+    remoteFailed.set(untracked(() => remoteFailed()) + 1);
+    console.warn(`omamail: remote image ${source} not loaded: ${reason}`);
+  };
   const next = () => {
     if (mine !== imageSerial) return;
     const source = pending.shift();
@@ -420,29 +482,17 @@ function prepareRemoteImages() {
         remoteData.set({ ...untracked(() => remoteData()), [source]: data });
         batchDirty = true;
         schedulePaint();
+      } else {
+        fail(source, "not_a_raster_image");
       }
       next();
-    }, () => {
-      if (mine === imageSerial) next();
+    }, (problem) => {
+      if (mine !== imageSerial) return;
+      fail(source, String((problem as Error)?.message ?? problem));
+      next();
     });
   };
   next();
-}
-
-/** "Show images": this message only; nothing is remembered. */
-function showMessageImages() {
-  if (untracked(() => remoteAllowed()) || untracked(() => readerKey()) === "") return;
-  batch(() => {
-    remoteAllowed.set(true);
-    remoteData.set({});
-  });
-  renderSource();
-}
-
-/** "Always show": the standing answer, turned off again in Settings. */
-function alwaysShowImages() {
-  readerPrefs.setAlwaysShowImages(true);
-  showMessageImages();
 }
 
 /** One picture for a plain-text marker or the viewer: bytes already here, or
@@ -590,10 +640,67 @@ async function openPicture(entry: Images.GalleryEntry): Promise<string> {
   return opened ? "Opening " + name : "That image could not be opened";
 }
 
+let thumbnailGeneration = 0;
+let thumbnailBusy = false;
+let thumbnailCache: Record<string, string> = {};
+let thumbnailQueue: Array<{ attachment: Images.Attachment; resolve: (data: string) => void }> = [];
+
+function stopThumbnails() {
+  thumbnailGeneration++;
+  thumbnailBusy = false;
+  thumbnailCache = {};
+  const dropped = thumbnailQueue;
+  thumbnailQueue = [];
+  for (const item of dropped) item.resolve("");
+}
+
+function pumpThumbnails() {
+  if (thumbnailBusy || thumbnailQueue.length === 0) return;
+  const next = thumbnailQueue.shift()!;
+  const id = String(next.attachment.attachmentId ?? "");
+  if (id !== "" && thumbnailCache[id] !== undefined) {
+    next.resolve(thumbnailCache[id]);
+    pumpThumbnails();
+    return;
+  }
+  const generation = thumbnailGeneration;
+  thumbnailBusy = true;
+  void attachmentImage(next.attachment, false).then((result) => {
+    if (generation !== thumbnailGeneration) {
+      // stopThumbnails() already reset thumbnailBusy when bumping the generation.
+      next.resolve("");
+      return;
+    }
+    thumbnailBusy = false;
+    if (id !== "") thumbnailCache[id] = result.source;
+    next.resolve(result.source);
+    pumpThumbnails();
+  });
+}
+
+/**
+ * Miniature bytes for one picture attachment, prepared only from the message
+ * already downloaded (never fetches over the network). Requests run one at a
+ * time and drop when another message opens.
+ */
+function attachmentThumbnail(attachment: Images.Attachment): Promise<string> {
+  if (pinned || !Images.thumbnailable(attachment)) return Promise.resolve("");
+  const id = String(attachment.attachmentId ?? "");
+  if (id !== "" && thumbnailCache[id] !== undefined) return Promise.resolve(thumbnailCache[id]);
+  return new Promise((resolve) => {
+    thumbnailQueue.push({ attachment, resolve });
+    pumpThumbnails();
+  });
+}
+
 /** A picture attachment's bytes for the viewer, prepared by the backend. */
-async function attachmentImage(attachment: Images.Attachment): Promise<{ source: string; problem: "" | "download" | "large" }> {
+async function attachmentImage(
+  attachment: Images.Attachment,
+  allowNetwork = true,
+): Promise<{ source: string; problem: "" | "download" | "large" }> {
   const at = owner();
   const id = String(attachment.attachmentId ?? "");
+  if (id !== "" && thumbnailCache[id]) return { source: thumbnailCache[id], problem: "" };
   try {
     const result: any = await call("attachment.image", { accountId: at.accountId, id: at.sourceId, attachmentId: id });
     const data = String(result?.data ?? "");
@@ -601,8 +708,9 @@ async function attachmentImage(attachment: Images.Attachment): Promise<{ source:
     return { source: "", problem: "" };
   } catch (failure) {
     const reason = String((failure as Error)?.message ?? "");
-    if (reason !== "attachment_image_unavailable") return { source: "", problem: "" };
+    if (!allowNetwork || reason !== "attachment_image_unavailable") return { source: "", problem: "" };
   }
+  if (!allowNetwork) return { source: "", problem: "" };
   if ((Number(attachment.size) || 0) > MAX_PICTURE_BYTES) return { source: "", problem: "large" };
   let data = "";
   try {
@@ -774,36 +882,53 @@ async function runUnsubscribe(confirm: (target: string) => Promise<boolean>) {
     return;
   }
   if (!Unsub.isPostableUrl(info.postUrl)) {
-    note("That unsubscribe address is not one this can post to");
+    oneClickFailed(info, "That unsubscribe address is not one this can post to");
     return;
   }
   const mine = serial;
   unsubscribing.set(true);
   let status = 0;
-  let failedCall = false;
+  let failure = "";
   try {
     const result: any = await call("public.unsubscribe", { url: String(info.postUrl) });
     status = Number(result?.status ?? 0) || 0;
-  } catch {
-    failedCall = true;
+  } catch (problem) {
+    failure = String((problem as Error)?.message ?? problem);
+    // The host only: the rest of the address is the recipient's token.
+    console.warn(`omamail: unsubscribe POST to ${hostOf(info.postUrl)} failed: ${failure}`);
   }
   if (mine !== serial) return;
   unsubscribing.set(false);
-  if (failedCall || status === 0) {
-    note("The unsubscribe request could not be sent");
+  if (failure !== "" || status === 0) {
+    oneClickFailed(info, Unsub.postFailure(failure));
     return;
   }
   if (status >= 200 && status < 300) {
     unsubscribeDone.set("Unsubscribed from this list");
     return;
   }
-  note(status >= 300 && status < 400
+  oneClickFailed(info, status >= 300 && status < 400
     ? "This list answered with a redirect instead of unsubscribing (" + status + ")"
     : "This list refused the unsubscribe request (" + status + ")");
 }
 
+function hostOf(url: string): string {
+  const match = /^https?:\/\/([^/?#]+)/i.exec(String(url ?? ""));
+  return match ? match[1] : "";
+}
+
+// A one-click POST that did not take is not the end of it: the list's mail
+// address or page, from the same header, becomes the button's next press, and
+// the notice beside it says which.
+function oneClickFailed(info: Unsub.UnsubscribeInfo, reason: string) {
+  const rest = Unsub.withoutOneClick(info);
+  if (rest.available) unsubscribe.set(rest);
+  note(reason);
+}
+
 /** What the button says, and the sentence beside it (Unsubscribe.js). */
 const unsubscribeLabel = computed(() => (unsubscribeDone() !== "" ? "" : String(Unsub.label(unsubscribe(), canSend()) || "")));
+const unsubscribeShortDetail = computed(() => (unsubscribeDone() !== "" ? "" : String(Unsub.shortExplanation(unsubscribe(), canSend()) || "")));
 const unsubscribeDetail = computed(() => (unsubscribeDone() !== "" ? unsubscribeDone() : String(Unsub.explanation(unsubscribe(), canSend()) || "")));
 
 // ------------------------------------------------------------------ invitations
@@ -1087,10 +1212,15 @@ let started = false;
 /** Set by `previewMessage`: the selection no longer drives the reader. */
 let pinned = false;
 
-/** Follows the open message; called once by the reader's root. */
+/** Follows the open message while the reader is mounted. Settings, compose and
+ * Calendar replace the mail panes, so the reader unmounts and its effects end
+ * with it; the next mount must start them again. */
 export function useReader() {
   if (started) return;
   started = true;
+  cleanup(() => {
+    started = false;
+  });
   void readerPrefs.load();
   effect(() => {
     const id = app.selectedId();
@@ -1131,26 +1261,6 @@ export function useReader() {
     const signedIn = account.signedIn !== false;
     if (account.provider === "jmap") untracked(() => askJmapSession(account.id, signedIn));
   });
-  // The standing answer changed in Settings (or here): the open message follows.
-  let wasAlways = untracked(() => readerPrefs.alwaysShowImages());
-  effect(() => {
-    const always = readerPrefs.alwaysShowImages();
-    untracked(() => {
-      if (always === wasAlways) return;
-      wasAlways = always;
-      if (openId() === "") return;
-      if (always) showMessageImages();
-      else if (remoteAllowed()) {
-        stopImages();
-        batch(() => {
-          remoteAllowed.set(false);
-          remoteData.set({});
-          remoteLoading.set(false);
-        });
-        renderSource();
-      }
-    });
-  });
 }
 
 /** Shows `resource` (a `reader.open` answer) as message `id` without asking
@@ -1162,7 +1272,8 @@ export function previewMessage(id: string, resource: any) {
   markedRead = true;
   openId.set(id);
   reset();
-  apply(resource, false, false, serial);
+  // Read under the policy in force, so nothing asks to be rendered again.
+  apply(resource, false, untracked(() => remoteAllowed()), serial);
 }
 
 export const reader = {
@@ -1184,13 +1295,13 @@ export const reader = {
   blockedCount,
   remoteAllowed: () => remoteAllowed(),
   remoteLoading: () => remoteLoading(),
+  remoteFailed: () => remoteFailed(),
   canOpenOnWeb,
   forceRich: () => forceRich.set(true),
   // Pictures
-  showMessageImages,
-  alwaysShowImages,
   displayImage,
   attachmentImage,
+  attachmentThumbnail,
   savePicture,
   // Attachments
   saving: (id: string) => saving()[id] === true,
@@ -1202,6 +1313,7 @@ export const reader = {
   // Unsubscribe
   unsubscribeLabel,
   unsubscribeDetail,
+  unsubscribeShortDetail,
   unsubscribing: () => unsubscribing(),
   runUnsubscribe,
   // Invitation
@@ -1230,6 +1342,8 @@ export const reader = {
   /** A line on the window's status (MailAccount.fail). */
   notice: (text: string) => note(text),
   suggestions: () => suggestions(),
+  threadDrafts: () => threadDrafts(),
+  continueThreadDraft,
   setSuggestions(list: EventSuggestion[]) {
     suggestions.set(Array.isArray(list) ? list.slice() : []);
   },

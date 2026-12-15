@@ -138,18 +138,22 @@ fn visible_monitor(monitors: &[Value]) -> Option<&Value> {
 }
 
 fn workspace_selector(workspace: &Value) -> Option<String> {
-    match workspace["id"].as_i64()? {
-        id if id > 0 => Some(id.to_string()),
-        id if id < 0 => {
-            let name = workspace["name"].as_str()?;
-            (!name.is_empty()
-                && name != "special"
-                && !name.starts_with("special:")
-                && !name.chars().any(char::is_control))
-            .then(|| format!("name:{name}"))
-        }
-        _ => None,
+    let kind = workspace["type"].as_str();
+    if kind.is_some_and(|kind| kind != "normal") {
+        return None;
     }
+    let name = match workspace["id"].as_i64() {
+        Some(id) if id > 0 => return Some(id.to_string()),
+        Some(id) if id < 0 => workspace["name"].as_str()?,
+        // Hyprland 0.57 omits the numerical id for named workspaces.
+        None if kind == Some("normal") => workspace["address"].as_str()?,
+        _ => return None,
+    };
+    (!name.is_empty()
+        && name != "special"
+        && !name.starts_with("special:")
+        && !name.chars().any(char::is_control))
+    .then(|| format!("name:{name}"))
 }
 
 fn regular_workspace(monitors: &[Value]) -> Option<String> {
@@ -207,6 +211,9 @@ pub(super) fn present(drop_down: bool) -> Result<&'static str, &'static str> {
     if !drop_down || visibility.destination.is_some() {
         switch_to_window(&client, &mut visibility.destination)?;
         if !drop_down {
+            // Wayland may ignore GTK activation without a token. If Hyprland
+            // cannot raise the window, the caller still asks GTK to do so.
+            let _ = focus_window(&client);
             return Ok("window");
         }
         client = wait_client(is_mail, 3)?;
@@ -464,11 +471,16 @@ fn valid_link(url: &str) -> bool {
         && omamail::message::html::is_public_url(url)
 }
 
-fn focus_browser(window: &Value) -> Result<(), &'static str> {
+fn focus_window(window: &Value) -> Result<(), &'static str> {
     let address = address(window).ok_or("workspace_window_missing")?;
     dispatch(&[format!(
         r#"hl.dsp.focus({{ window = "address:{address}" }})"#
-    )])?;
+    )])
+}
+
+fn focus_browser(window: &Value) -> Result<(), &'static str> {
+    let address = address(window).ok_or("workspace_window_missing")?;
+    focus_window(window)?;
     let deadline = Instant::now() + Duration::from_secs(1);
     while query("activewindow")?["address"] != address {
         if Instant::now() >= deadline {
@@ -646,6 +658,19 @@ mod tests {
 
     #[test]
     fn regular_workspace_selector_handles_named_and_numbered_workspaces() {
+        assert_eq!(
+            workspace_selector(
+                &serde_json::json!({"address": "Mail", "type": "normal", "name": "Mail"})
+            )
+            .as_deref(),
+            Some("name:Mail"),
+        );
+        assert_eq!(
+            workspace_selector(
+                &serde_json::json!({"address": "notes", "type": "special", "name": "notes"})
+            ),
+            None,
+        );
         assert_eq!(
             workspace_selector(&serde_json::json!({"id": 4, "name": "Mail"})).as_deref(),
             Some("4")

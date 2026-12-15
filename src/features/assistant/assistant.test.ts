@@ -3,6 +3,7 @@
 // only as the app routed it, for the job's own account, on the owner's press).
 import { expect, test } from "nsh/test";
 import { clampDock, dockWidths } from "./AssistantDock";
+import { DEFAULT_BASE_SIZE, setOmarchyFont, uiScale } from "../../ui/font";
 import { registerAssistantHost } from "./host";
 import { AgentRunner } from "./runner";
 import { diagnose, runner, sendProposal } from "./service";
@@ -15,6 +16,10 @@ const B = "imap:bob@example.com";
 const JOB = "0123456789abcdef0123456789abcdef";
 
 test("the dock's widths follow the window as App.qml set them", () => {
+  // At base 14, as a desktop draws it: this process may be a mobile one,
+  // whose default base is 16.
+  setOmarchyFont({ family: null, baseSize: 14 });
+  expect(uiScale()).toBe(1);
   expect(dockWidths(1600)).toEqual({ min: 280, max: 1040, preferred: 420 });
   expect(clampDock(0, 1600)).toBe(420);
   expect(clampDock(5000, 1600)).toBe(1040);
@@ -26,6 +31,7 @@ test("the dock's widths follow the window as App.qml set them", () => {
   const big = (n: number) => Math.round(n * (16 / 14) * 2) / 2;
   expect(dockWidths(1600, big)).toEqual({ min: 320, max: 1040, preferred: 480 });
   expect(dockWidths(800, big).max).toBe(434.5);
+  setOmarchyFont({ family: null, baseSize: DEFAULT_BASE_SIZE });
 });
 
 test("stored AI settings are read defensively", () => {
@@ -192,4 +198,21 @@ test("AI settings save themselves, with no dock mounted", async () => {
   expect(stored.agent).toBe("Codex");
   expect(stored.model).toBe("gpt-5");
   expect(aiSettings.agent()).toBe("Codex");
+});
+
+test("History paging shows Newer chats once the list has moved past the first page", async () => {
+  const { effect } = await import("nsh");
+  const { r } = fakeRunner({});
+  r.hasMoreJobs.set(true);
+  const seen: boolean[] = [];
+  effect(() => {
+    seen.push(r.listingAtStart);
+  });
+  expect(seen[seen.length - 1]).toBe(true);
+  r.pageChats(true);
+  await Promise.resolve();
+  expect(seen[seen.length - 1]).toBe(false);
+  r.pageChats(false);
+  await Promise.resolve();
+  expect(seen[seen.length - 1]).toBe(true);
 });

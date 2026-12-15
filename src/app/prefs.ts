@@ -31,8 +31,9 @@ export interface WindowPrefs {
   bodyZoom: number;
   /** How a message is read: rebuilt for reading, the sender's own, or text. */
   bodyMode: BodyMode;
-  /** The standing answer to "load remote images". */
-  alwaysShowImages: boolean;
+  /** The message header shows every recipient line and the full time; off,
+   * they fold into one summary line. */
+  headerDetails: boolean;
   /** The window was open when the app last stopped (the Qt bar plugin reopens it). */
   windowOpen: boolean;
 }
@@ -44,7 +45,7 @@ export const WINDOW_DEFAULTS: Readonly<WindowPrefs> = {
   collapsedFolders: [],
   bodyZoom: 1,
   bodyMode: "reader",
-  alwaysShowImages: false,
+  headerDetails: false,
   windowOpen: false,
 };
 
@@ -97,7 +98,7 @@ export function windowPrefs(raw: unknown): WindowPrefs {
     collapsedFolders: stringList(data.collapsedFolders),
     bodyZoom: clampZoom(data.bodyZoom),
     bodyMode: bodyModeOf(data.bodyMode, legacy),
-    alwaysShowImages: data.alwaysShowImages === true,
+    headerDetails: data.headerDetails === true,
     windowOpen: data.windowOpen === true,
   };
 }
@@ -174,7 +175,6 @@ async function adoptLegacy(file: Record<string, unknown>) {
       const parsed = windowPrefs(old);
       if (!("bodyMode" in file) && "bodyMode" in old) adopted.bodyMode = parsed.bodyMode;
       if (!("bodyZoom" in file) && "bodyZoom" in old) adopted.bodyZoom = parsed.bodyZoom;
-      if (!("alwaysShowImages" in file) && "alwaysShowImages" in old) adopted.alwaysShowImages = parsed.alwaysShowImages;
     }
     if (typeof folders === "string" && !("collapsedFolders" in file)) {
       let list: unknown = null;
@@ -276,7 +276,7 @@ export const prefs = {
   collapsedFolders: read("collapsedFolders"),
   bodyZoom: read("bodyZoom"),
   bodyMode: read("bodyMode"),
-  alwaysShowImages: read("alwaysShowImages"),
+  headerDetails: read("headerDetails"),
   windowOpen: read("windowOpen"),
 
   setSidebarCollapsed(value: boolean) {
@@ -318,8 +318,8 @@ export const prefs = {
   setBodyMode(mode: BodyMode) {
     patch({ bodyMode: bodyModeOf(mode, untracked(() => state()).bodyMode) });
   },
-  setAlwaysShowImages(value: boolean) {
-    patch({ alwaysShowImages: value === true });
+  setHeaderDetails(value: boolean) {
+    patch({ headerDetails: value === true });
   },
   setWindowOpen(value: boolean) {
     patch({ windowOpen: value === true });

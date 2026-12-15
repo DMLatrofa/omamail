@@ -25,7 +25,15 @@ fn actual_javascript_sanitizer_and_reader_corpus_matches() {
     assert!(cases.len() > 200);
     let mut differences = vec![];
     for (index, case) in cases.into_iter().enumerate() {
-        let actual = sanitize(case["source"].as_str().unwrap_or(""), &case["options"]).unwrap();
+        // The oracle drops a block's centring; the sanitizer keeps it now, so
+        // Original can centre it as a browser does.
+        let mut options = case["options"].clone();
+        if options.is_object() {
+            options["dropCentring"] = json!(true);
+        } else {
+            options = json!({"dropCentring": true});
+        }
+        let actual = sanitize(case["source"].as_str().unwrap_or(""), &options).unwrap();
         for key in [
             "html",
             "blockedImages",
@@ -411,4 +419,118 @@ fn table_parts_stay_in_their_own_table() {
         tree("<table><tr><td><table><tr><td>x</td></tr></table></td><td>y</td></tr></table>"),
         "<table><tr><td><table><tr><td>x</td></tr></table></td><td>y</td></tr></table>"
     );
+}
+
+#[test]
+fn a_centred_picture_cell_keeps_its_centring_when_its_table_flattens() {
+    let png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    let html = format!(
+        "<table><tr><td align='center'><a href='https://example.com'><img src='{png}' width='120' height='30' alt='Logo'></a></td></tr>\
+         <tr><td style='text-align:center'>Some words</td></tr>\
+         <tr><td><img src='{png}' width='120' height='30' alt='Left'></td></tr></table>"
+    );
+    let out = sanitize(&html, &json!({})).unwrap();
+    let html = out["html"].as_str().unwrap();
+    assert!(
+        html.contains("<table><tr><td align=\"center\"><a href=\"https://example.com\"><img"),
+        "{html}"
+    );
+    assert_eq!(html.matches("<table").count(), 1, "{html}");
+}
+
+#[test]
+fn a_row_of_captioned_pictures_keeps_its_columns_in_both_documents() {
+    let png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    let cell = |name: &str| {
+        format!(
+            "<td align='center'><a href='https://example.com/{name}'><img src='{png}' width='180' height='120' alt='{name}'></a><br>{name} $19</td>"
+        )
+    };
+    // One row in its own table, as a product grid often sends each row.
+    let html = format!(
+        "<table role='presentation'><tr>{}<td>&nbsp;</td>{}{}</tr></table>\
+         <table role='presentation'><tr><td><img src='{png}' width='80' alt='Story'></td><td><h3>Story</h3><p>Words</p></td></tr></table>",
+        cell("Jacket"),
+        cell("Boots"),
+        cell("Hat")
+    );
+    let out = sanitize(&html, &json!({"withReader": true})).unwrap();
+    let original = out["html"].as_str().unwrap();
+    assert_eq!(original.matches("<table").count(), 1, "{original}");
+    assert_eq!(original.matches("<td").count(), 4, "{original}");
+    assert!(original.contains("<td align=\"center\">"), "{original}");
+    let reader = out["reader"]["html"].as_str().unwrap();
+    assert_eq!(reader.matches("<table").count(), 1, "{reader}");
+    // The spacer cell leaves; the story row (a heading and prose) reads as blocks.
+    assert_eq!(reader.matches("<td").count(), 3, "{reader}");
+    assert!(reader.contains("Jacket $19"), "{reader}");
+}
+
+#[test]
+fn original_keeps_the_senders_centring_and_with_colors_its_backgrounds() {
+    let source = "<center><table bgcolor='#1d2a44'><tr><td style='text-align:center;background-color:#e74c3c;color:#fff'>Shop</td></tr></table></center><p align='center'>Hi</p>";
+    let kept = sanitize(source, &json!({"keepColors":true,"withReader":true})).unwrap();
+    let html = kept["html"].as_str().unwrap();
+    assert!(html.contains("<div align=\"center\">"), "{html}");
+    assert!(html.contains("bgcolor=\"#1d2a44\""), "{html}");
+    assert!(html.contains("text-align:center"), "{html}");
+    assert!(html.contains("background-color:#e74c3c"), "{html}");
+    assert!(html.contains("<p align=\"center\">"), "{html}");
+    // A painted one-cell table is a button: as wide as its label.
+    let button = sanitize(
+        "<table align='center'><tr><td bgcolor='#e74c3c'><a href='https://example.com/'>Go</a></td></tr></table>",
+        &json!({"keepColors":true}),
+    )
+    .unwrap();
+    let html = button["html"].as_str().unwrap();
+    assert!(
+        html.contains("bgcolor=\"#e74c3c\" data-table=\"\""),
+        "{html}"
+    );
+    // Reading is rebuilt in the app's own type: no colour, no alignment.
+    let reading = kept["reader"]["html"].as_str().unwrap();
+    assert!(
+        !reading.contains("center") && !reading.contains('#'),
+        "{reading}"
+    );
+    // Without the option the colours go; the centring stays.
+    let plain = sanitize(source, &json!({})).unwrap();
+    let html = plain["html"].as_str().unwrap();
+    assert!(
+        !html.contains("bgcolor") && !html.contains("#e74c3c"),
+        "{html}"
+    );
+    assert!(html.contains("<p align=\"center\">"), "{html}");
+}
+
+#[test]
+fn original_keeps_a_row_of_stories_as_columns() {
+    let story = |name: &str| {
+        format!(
+            "<td valign='top'><img src='data:image/png;base64,iVBORw0KGgo=' width='280' alt='{name}'><h3>{name}</h3><p>Five routes for short days.</p></td>"
+        )
+    };
+    let source = format!(
+        "<table role='presentation'><tr>{}{}</tr></table>",
+        story("Winter"),
+        story("Gear")
+    );
+    let kept = sanitize(&source, &json!({"withReader":true})).unwrap();
+    let html = kept["html"].as_str().unwrap();
+    assert!(html.contains("<table><tr><td"), "{html}");
+    assert!(html.contains("<h3>Gear</h3>"), "{html}");
+    // The migration oracle (no reader layout) still reads them in turn.
+    let oracle = sanitize(&source, &json!({"dropCentring":true})).unwrap();
+    assert!(
+        !oracle["html"].as_str().unwrap().contains("<table"),
+        "{oracle}"
+    );
+    // A row with an article in it is not a story row.
+    let long = format!(
+        "<table><tr>{}<td><img src='data:image/png;base64,iVBORw0KGgo=' alt='x'><p>{}</p></td></tr></table>",
+        story("Winter"),
+        "word ".repeat(60)
+    );
+    let flat = sanitize(&long, &json!({})).unwrap();
+    assert!(!flat["html"].as_str().unwrap().contains("<table"), "{flat}");
 }

@@ -79,9 +79,13 @@ export function IdentityFields() {
   const sender = signal("");
   const labels = debounced((id, text) => accountsStore.setLabel(id, text));
   const senders = debounced((id, text) => accountsStore.setSenderName(id, text));
-  // The fields follow the mailbox chosen, not every registry write.
+  // The fields follow the mailbox chosen, not every registry write: a save
+  // lands as a new row for the same mailbox, and refilling the fields from it
+  // would put back a name the user has just cleared but not yet saved. The
+  // id, deduplicated by `computed`, changes only with the choice.
+  const chosenId = computed(() => selected()?.id ?? "");
   effect(() => {
-    const id = selected()?.id ?? "";
+    const id = chosenId();
     untracked(() => {
       const row = accountsStore.find(id);
       name.set(row?.label ?? "");
@@ -209,9 +213,12 @@ export function SignatureFields() {
     });
   });
 
-  // The preview is what was stored, rendered again with remote images off.
+  // The preview is what is sent: the stored markup (a picture under the typed
+  // words), rendered again with remote images off. Memoized so typing only
+  // renders again when what is sent changes.
+  const shownHtml = computed(() => Accounts.signatureHtmlShown(text(), storedHtml()));
   effect(() => {
-    const html = storedHtml();
+    const html = shownHtml();
     const serial = ++renderSerial;
     preview.set("");
     if (!html) return;
@@ -294,7 +301,7 @@ export function SignatureFields() {
         />
         <SettingRow
           title="Signature"
-          description="Sits under a new message, and above the quoted text in a reply. Sent as written — no separator line is added in front of it."
+          description="Sits under a new message, and above the quoted text in a reply. Sent as written — no separator line is added in front of it. An imported picture goes under these words."
           stacked
         >
         <Textarea

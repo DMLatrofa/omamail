@@ -48,14 +48,91 @@ fn refuses_nonpublic_and_transition_addresses() {
     assert!(checked_addresses(vec![]).is_err());
     assert!(
         checked_addresses(vec![
+            "127.0.0.1".parse().unwrap(),
+            "fd00::1".parse().unwrap()
+        ])
+        .is_err()
+    );
+    // A private answer next to a public one is dropped, never connected to.
+    assert_eq!(
+        checked_addresses(vec![
             "8.8.8.8".parse().unwrap(),
             "127.0.0.1".parse().unwrap()
         ])
-        .is_err()
+        .unwrap(),
+        vec!["8.8.8.8:0".parse::<std::net::SocketAddr>().unwrap()]
     );
     assert_eq!(
         checked_addresses(vec!["8.8.8.8".parse().unwrap()]).unwrap()[0],
         "8.8.8.8:0".parse().unwrap()
+    );
+}
+
+#[test]
+fn fake_ip_proxy_answers_pass_but_literals_do_not() {
+    // A fake-IP proxy answers from 198.18.0.0/15 and routes by name.
+    for ip in ["198.18.0.226", "198.19.255.254"] {
+        assert_eq!(
+            checked_addresses(vec![ip.parse().unwrap()]).unwrap()[0],
+            format!("{ip}:0").parse().unwrap()
+        );
+    }
+    assert!(checked_addresses(vec!["198.51.100.1".parse().unwrap()]).is_err());
+    assert_eq!(
+        checked_addresses(vec![
+            "198.18.0.9".parse().unwrap(),
+            "192.168.1.1".parse().unwrap()
+        ])
+        .unwrap(),
+        vec!["198.18.0.9:0".parse::<std::net::SocketAddr>().unwrap()]
+    );
+    // With IPv6 enabled the proxy also answers from a unique-local range;
+    // that twin is dropped and the fake IPv4 answer is used.
+    assert_eq!(
+        checked_addresses(vec![
+            "fdfe:dcba:9876::5".parse().unwrap(),
+            "198.18.0.9".parse().unwrap(),
+        ])
+        .unwrap(),
+        vec!["198.18.0.9:0".parse::<std::net::SocketAddr>().unwrap()]
+    );
+    // A unique-local answer alone is refused; next to a usable one it is dropped.
+    assert!(checked_addresses(vec!["fdfe:dcba:9876::5".parse().unwrap()]).is_err());
+    assert_eq!(
+        checked_addresses(vec![
+            "198.18.0.9".parse().unwrap(),
+            "fdfe:dcba:9876::5".parse().unwrap(),
+            "10.0.0.1".parse().unwrap()
+        ])
+        .unwrap(),
+        vec!["198.18.0.9:0".parse::<std::net::SocketAddr>().unwrap()]
+    );
+    assert_eq!(
+        parse_url("https://198.18.0.9/a.png", false),
+        Err("public_destination_refused")
+    );
+}
+
+#[test]
+fn nat64_answers_for_public_hosts_pass_but_literals_do_not() {
+    // An iPhone on an IPv6-only cellular network gets DNS64 answers.
+    assert_eq!(
+        checked_addresses(vec!["64:ff9b::808:808".parse().unwrap()]).unwrap(),
+        vec![
+            "[64:ff9b::808:808]:0"
+                .parse::<std::net::SocketAddr>()
+                .unwrap()
+        ]
+    );
+    for ip in ["64:ff9b::7f00:1", "64:ff9b::a00:1", "64:ff9b:1::808:808"] {
+        assert!(
+            checked_addresses(vec![ip.parse().unwrap()]).is_err(),
+            "{ip}"
+        );
+    }
+    assert_eq!(
+        parse_url("https://[64:ff9b::808:808]/", false),
+        Err("public_destination_refused")
     );
 }
 
@@ -833,5 +910,33 @@ fn images_whose_peak_passes_the_budget_are_refused_before_decoding() {
             peak < 4 * 1024 * 1024,
             "{mime}: refusal allocated {peak} bytes"
         );
+    }
+}
+
+#[tokio::test]
+async fn a_refused_lookup_reaches_the_caller_as_refused() {
+    // `.invalid` never resolves, so name the refusal through the resolver
+    // itself: a send through it must report the resolver's code.
+    let error = client_builder()
+        .dns_resolver(std::sync::Arc::new(RefusingResolver))
+        .build()
+        .unwrap()
+        .post("https://refused.example.org/u")
+        .send()
+        .await
+        .unwrap_err();
+    assert_eq!(send_failure(error), "public_destination_refused");
+}
+
+#[derive(Debug)]
+struct RefusingResolver;
+impl reqwest::dns::Resolve for RefusingResolver {
+    fn resolve(&self, _: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        Box::pin(async {
+            Err(
+                Box::new(std::io::Error::other("public_destination_refused"))
+                    as Box<dyn std::error::Error + Send + Sync>,
+            )
+        })
     }
 }

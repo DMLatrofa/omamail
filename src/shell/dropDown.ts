@@ -23,13 +23,13 @@ export function dropDownSupported(): boolean {
   }
 }
 
-export function presentInbox(mode: OpeningMode): Promise<InboxPresentation> {
+export function presentInbox(mode: OpeningMode, focusWindow = false): Promise<InboxPresentation> {
   if (quitting) return Promise.resolve("window");
-  return enqueue(() => placeInbox(mode));
+  return enqueue(() => placeInbox(mode, focusWindow));
 }
 
-async function placeInbox(mode: OpeningMode): Promise<InboxPresentation> {
-  if (!dropDownSupported() || (mode === "Window" && !inWorkspace && !reconcileOnNextLaunch)) return "window";
+async function placeInbox(mode: OpeningMode, focusWindow: boolean): Promise<InboxPresentation> {
+  if (!dropDownSupported() || (mode === "Window" && !inWorkspace && !reconcileOnNextLaunch && !focusWindow)) return "window";
   try {
     const result = await InboxWorkspace.present(mode === "Drop-down");
     reconcileOnNextLaunch = false;

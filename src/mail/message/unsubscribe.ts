@@ -155,6 +155,24 @@ export function fromMessage(message: unknown): UnsubscribeInfo {
 }
 
 /**
+ * The same list once its one-click POST has failed: the mail and the page the
+ * header also named are what remain, so the next press uses one of those.
+ */
+export function withoutOneClick(info: UnsubscribeInfo): UnsubscribeInfo {
+  const rest = { ...info, oneClick: false, postUrl: "" };
+  rest.available = !!rest.mail || rest.url !== "";
+  return rest;
+}
+
+/** Why a one-click POST did not go out, from the backend's error code. */
+export function postFailure(code: string): string {
+  if (code === "public_destination_refused") return "The unsubscribe address does not lead to a public server";
+  if (code === "public_url_invalid") return "That unsubscribe address is not one this can post to";
+  if (code === "public_http_timeout") return "The list did not answer the unsubscribe request in time";
+  return "The unsubscribe request could not be sent";
+}
+
+/**
  * How the button behaves, in order of how little the user has to do: a
  * declared one-click POST, a mail to the list on an account that can send,
  * then the sender's page in a browser.
@@ -181,6 +199,15 @@ export function explanation(info: UnsubscribeInfo | null | undefined, canSend: b
   if (how === "post") return "This sender accepts a one-click unsubscribe";
   if (how === "mail") return "Unsubscribing sends a message to this list";
   if (how === "browser") return "Unsubscribing opens this sender's page in a browser";
+  return "";
+}
+
+/** The same on a narrow pane (a phone), short enough to share a line with the button. */
+export function shortExplanation(info: UnsubscribeInfo | null | undefined, canSend: boolean): string {
+  const how = plan(info, canSend);
+  if (how === "post") return "One-click unsubscribe";
+  if (how === "mail") return "Unsubscribe by email";
+  if (how === "browser") return "Unsubscribe on the web";
   return "";
 }
 

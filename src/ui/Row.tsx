@@ -207,9 +207,14 @@ export function NavRow(props: NavRowProps) {
         "group relative flex-row items-center",
         sizedBox("h-8", "h", 32),
         // The rail's item is a 32pt square, centred in the rail.
-        props.collapsed ? cx("self-center justify-center px-0", sizedBox("w-8", "w", 32)) : cx("w-full gap-2", sizedBox("pr-[11px]", "pr", 11)),
+        props.collapsed ? cx("self-center justify-center px-0", sizedBox("w-8", "w", 32)) : cx("self-stretch mx-1.5 gap-2", sizedBox("pr-[5px]", "pr", 5)),
+        // An inset, rounded row, as a native source list: the fill and the ring
+        // follow the same corners instead of a full-bleed slab and a box.
+        RADIUS,
         RING.rest,
-        RING.focus,
+        // One active state: the selected fill already marks the focused row,
+        // so the ring shows only on a focused row that is not selected.
+        props.selected ? "" : RING.focus,
         // Selected wins over hover: the selection fill, never the hover wash.
         props.selected || props.dropActive ? FILL.selected : FILL.hover,
         FILL.pressed,
@@ -217,9 +222,9 @@ export function NavRow(props: NavRowProps) {
         // A drop target: a primary outline as well as the fill, so it is not color alone.
         props.dropActive ? RING.on : "",
       )}
-      // 12pt from each edge to the content: the 1pt ring, then 11 of padding
-      // (the trailing 11 is the class above), as ListRow's.
-      style={props.collapsed ? undefined : { paddingLeft: scaled(11 + (props.depth ?? 0) * ROW_INDENT) }}
+      // 12pt from each edge to the content: the 6pt inset, the 1pt ring, then 5 of padding
+      // (the trailing 5 is the class above), as ListRow's.
+      style={props.collapsed ? undefined : { paddingLeft: scaled(5 + (props.depth ?? 0) * ROW_INDENT) }}
     >
       {/* The disclosure slot: a fold chevron, kept empty where asked so names line up. */}
       <If when={!props.collapsed && (props.leading || props.reserveLeading)}>
@@ -324,13 +329,17 @@ export interface ListRowProps {
   quickActions?: readonly RowQuickAction[];
   /** A hint on the time (`<ShortcutTooltip label="Friday 21 November 2026, 10:24" />`). */
   timeTooltip?: JSX.Element;
-  /** A row of a known height (scaled with the base size), its lines 6 apart and centred, 16pt clear above and below: 96pt with a detail, 74pt without (`listRowHeight`), so a missing detail leaves no blank line. For lists of rows of one height. */
+  /** A row of a known height (scaled with the base size), its lines 6 apart and centred, 8pt clear above and below and 16pt at the sides: 80pt with a detail, 58pt without (`listRowHeight`), so a missing detail leaves no blank line. For lists of rows of one height. */
   fixedHeight?: boolean;
   /** Square corners whatever the theme's radius: for rows that meet edge to edge. */
   flush?: boolean;
   /** A click, Enter or Space: `e.modifiers` carries Ctrl / Shift / Meta for toggle and range, `e.clickCount` 0 from the keyboard. */
   onPress?: (e: Parameters<NonNullable<ViewHostProps["onPress"]>>[0]) => void;
   onContextMenu?: () => void;
+  /** Keep `quickActions` for assistive technologies only, with no hover lane (touch screens). */
+  laneHidden?: boolean;
+  /** A touch held past the long-press delay (a phone's way into ticking rows). */
+  onLongPress?: () => void;
   onMouseEnter?: ViewHostProps["onMouseEnter"];
   onMouseLeave?: ViewHostProps["onMouseLeave"];
   onMouseMove?: ViewHostProps["onMouseMove"];
@@ -410,9 +419,9 @@ function LaneAction(props: { action: RowQuickAction; testID?: string }) {
   );
 }
 
-/** A `fixedHeight` row's height at the current scale: 96pt with a detail line, 74pt without (no empty line is kept). */
+/** A `fixedHeight` row's height at the current scale: 80pt with a detail line, 58pt without (no empty line is kept). */
 export function listRowHeight(hasDetail: boolean): number {
-  return scaled(hasDetail ? 96 : 74);
+  return scaled(hasDetail ? 80 : 58);
 }
 
 /** The lead before a row's text (ring and padding), 16 as on every side: the unread dot is centred in it. */
@@ -422,7 +431,7 @@ const DOT = 5;
 /** A message summary: overline and time, title, detail; the unread lane at the lead. */
 export function ListRow(props: ListRowProps) {
   const quick = () => props.quickActions ?? [];
-  const laneActions = () => quick().length > 0;
+  const laneActions = () => quick().length > 0 && !props.laneHidden;
   const a11y = () => quickActionsA11y(quick());
   const shown = () => !!props.selected || !!props.actionsShown;
   const reserve = () => `[${scaled(laneStrip(quick().length))}px]`;
@@ -444,6 +453,7 @@ export function ListRow(props: ListRowProps) {
       }}
       onPress={(e) => props.onPress?.(e)}
       onContextMenu={props.onContextMenu ? () => props.onContextMenu!() : undefined}
+      onLongPress={props.onLongPress ? () => props.onLongPress!() : undefined}
       onMouseEnter={(e) => props.onMouseEnter?.(e)}
       onMouseLeave={(e) => props.onMouseLeave?.(e)}
       onMouseMove={props.onMouseMove ? (e) => props.onMouseMove!(e) : undefined}
@@ -454,13 +464,13 @@ export function ListRow(props: ListRowProps) {
       onPanEnd={props.onPanEnd ? (e) => props.onPanEnd!(e) : undefined}
       style={props.style}
       class={cx(
-        // 16pt from every edge to the content (the 1pt ring, then 15): the
+        // 16pt from the sides to the content (the 1pt ring, then 15): the
         // unread dot sits centred in the leading 16, as far from the edge as
-        // from the text; a fixed row has the same 16 above and below.
+        // from the text; a fixed row leaves 8 above and below, so two rows' text is 16 apart, as at the sides.
         "group relative w-full flex-row",
         sizedBox("px-[15px]", "px", 15),
         props.fixedHeight
-          ? cx(props.detail ? sizedBox("h-[96px]", "h", 96) : sizedBox("h-[74px]", "h", 74), "items-center")
+          ? cx(props.detail ? sizedBox("h-[80px]", "h", 80) : sizedBox("h-[58px]", "h", 58), "items-center")
           : sizedBox("py-[15px]", "py", 15),
         props.flush ? "" : RADIUS,
         RING.rest,
@@ -468,7 +478,7 @@ export function ListRow(props: ListRowProps) {
         // Selected wins over hover: the selection fill, never the hover wash.
         // A keyboard cursor away from the selection takes the hover fill
         // (a ring would read as a second selection).
-        props.selected ? FILL.selected : props.cursor ? FILL.raised : FILL.hover,
+        props.selected ? FILL.rowSelected : props.cursor ? FILL.raised : FILL.hover,
         FILL.pressed,
         CLASS.wash,
       )}

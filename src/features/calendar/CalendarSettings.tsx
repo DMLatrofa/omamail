@@ -7,11 +7,12 @@
 // accounts, providers and calendars.json, so they are drawn as plain text.
 import { View, Text, cleanup, computed, signal, untracked } from "nsh";
 import { app } from "../../app/store";
+import * as CalendarAccounts from "../../mail/calendar/accounts";
 import * as Invitations from "../../mail/calendar/invitations";
 import * as Sources from "../../mail/calendar/sources";
 import type { AccountSummary, CalendarSource } from "../../mail/calendar/types";
 import {
-  Button, Checkbox, CLASS, Hint, Input, LINE, NumberInput, Select, SettingRow, SettingSection, TEXT, cx, scaled,
+  Button, Checkbox, CLASS, Switch, Hint, Input, LINE, NumberInput, Select, SettingRow, SettingSection, TEXT, cx, scaled,
 } from "../../ui";
 import { accountSummaries, BACKEND } from "./controller";
 import { toneFor, slots } from "./palette";
@@ -27,11 +28,22 @@ function summaries(): Summary[] {
 function discoverable(): Summary[] {
   if (!BACKEND.canDiscover) return [];
   return summaries().filter((account) => account.calendarProvider === "microsoft" || account.calendarProvider === "icloud"
-    || (account.calendarProvider === "google" && BACKEND.canGoogle));
+    || account.calendarProvider === "imap" || (account.calendarProvider === "google" && BACKEND.canGoogle));
 }
 
 function providerName(account: Summary): string {
-  return account.calendarProvider === "icloud" ? "iCloud" : account.calendarProvider === "google" ? "Google" : "Microsoft";
+  return account.calendarProvider === "icloud" ? "iCloud"
+    : account.calendarProvider === "imap" ? "CalDAV"
+      : account.calendarProvider === "google" ? "Google" : "Microsoft";
+}
+
+function accountDetail(account: Summary, calendars: number): string {
+  const host = account.calendarProvider === "imap" ? CalendarAccounts.davHost(account) : "";
+  const provider = host !== "" ? providerName(account) + " on " + host : providerName(account);
+  if (!account.signedIn) return provider + " · Sign in to connect calendars";
+  if (calendars > 0) return provider + " · " + calendars + (calendars === 1 ? " calendar" : " calendars");
+  if (host !== "") return "Find calendars on " + host + ". This sends the mailbox password to that server over HTTPS.";
+  return provider + " · Uses this mailbox's sign-in";
 }
 
 function accountLabel(source: { accountId?: string }): string {
@@ -66,7 +78,9 @@ function nestedDetail(source: CalendarSource): string {
 
 function sourceDetail(source: CalendarSource): string {
   if (source.kind === "caldav") return String(source.url || "CalDAV");
-  const provider = source.kind === "google" ? "Google" : source.kind === "microsoft" ? "Microsoft" : "iCloud";
+  const provider = source.kind === "google" ? "Google"
+    : source.kind === "microsoft" ? "Microsoft"
+      : source.kind === "imap" ? "CalDAV" : "iCloud";
   const account = accountLabel(source);
   const detail = orphaned(source) ? provider + " · Mailbox removed" : account === "" ? provider + " calendar" : provider + " · " + account;
   return source.readOnly === true ? detail + " · Read-only" : detail;
@@ -190,7 +204,8 @@ export function CalendarSettings(props: CalendarSettingsProps = {}) {
       <View testID="calendar-source-row">
         {/* A settings row like the rest: the name and its detail on the
             left, the color, its actions and Show on the right. */}
-        <SettingRow testID="calendar-source-setting" title={name()} description={props.detail}>
+        <SettingRow testID="calendar-source-setting" title={name()} description={props.detail}
+          compact={!removable(props.source) && !(props.source.kind === "caldav" && props.source.discovered !== true)}>
           <View class="flex-row items-center gap-2">
             <View
               testID="calendar-source-color"
@@ -207,7 +222,8 @@ export function CalendarSettings(props: CalendarSettingsProps = {}) {
                 colorEditing() === id() ? "bg-selection" : "")}
               style={{ width: scaled(26), height: scaled(26), cursor: "pointer" }}
             >
-              <View class={cx("rounded-(--radius)", toneFor(props.source.colorKey).bar)} style={{ width: scaled(12), height: scaled(12) }} />
+              {/* A round dot, not a square: a filled square reads as a checkbox. */}
+              <View class={cx("rounded-full", toneFor(props.source.colorKey).bar)} style={{ width: scaled(12), height: scaled(12) }} />
             </View>
             <If when={props.source.kind === "caldav" && props.source.discovered !== true}>
               <Button size="small" variant="ghost" label="Set password" disabled={busy()}
@@ -217,7 +233,7 @@ export function CalendarSettings(props: CalendarSettingsProps = {}) {
               <Button testID="calendar-source-remove" size="small" variant="danger" label="Remove" disabled={busy()}
                 onPress={() => controller.removeCalendar(id())} />
             </If>
-            <Checkbox
+            <Switch
               testID="calendar-source-toggle"
               label=""
               accessibilityLabel={"Show " + name()}
@@ -228,7 +244,7 @@ export function CalendarSettings(props: CalendarSettingsProps = {}) {
           </View>
         </SettingRow>
         <If when={colorEditing() === id()}>
-          <View testID="calendar-color-picker" class="flex-row items-center gap-1.5 pl-2">
+          <View testID="calendar-color-picker" class="flex-row items-center gap-1.5 py-2.5 border-b border-border">
             <Text class={TEXT.caption}>Color</Text>
             <Each of={slots()} key={(slot) => slot.key}>
               {(slot) => (
@@ -243,14 +259,14 @@ export function CalendarSettings(props: CalendarSettingsProps = {}) {
                     CLASS.wash, "hover:bg-surface-raised", LINE.focus)}
                   style={{ width: scaled(24), height: scaled(24), cursor: "pointer" }}
                 >
-                  <View class={cx("rounded-(--radius)", toneFor(slot().key).bar)} style={{ width: scaled(10), height: scaled(10) }} />
+                  <View class={cx("rounded-full", toneFor(slot().key).bar)} style={{ width: scaled(12), height: scaled(12) }} />
                 </View>
               )}
             </Each>
           </View>
         </If>
         <If when={passwordEditing() === id()}>
-          <View class="flex-row items-center gap-1.5 pl-2">
+          <View class="flex-row items-center gap-1.5 py-2.5 border-b border-border">
             <View class="flex-1">
               <Input masked placeholder="Password or app password" accessibilityLabel={"Password for " + name()}
                 value={rowPassword()} onChange={(e) => rowPassword.set(e.value)}
@@ -286,10 +302,9 @@ export function CalendarSettings(props: CalendarSettingsProps = {}) {
             return (
               <View class="gap-1">
                 <SettingRow
+                  testID={"calendar-account-" + String(account().calendarProvider || "account")}
                   title={String(account().email || account().label || "")}
-                  description={providerName(account()) + " · " + (!account().signedIn ? "Sign in to connect calendars"
-                    : calendars().length > 0 ? calendars().length + (calendars().length === 1 ? " calendar" : " calendars")
-                      : "Uses this mailbox's sign-in")}
+                  description={accountDetail(account(), calendars().length)}
                 >
                   <Button
                     testID={"calendar-discover-" + String(account().calendarProvider || "account()")}
@@ -328,7 +343,7 @@ export function CalendarSettings(props: CalendarSettingsProps = {}) {
             <Hint text="Start with your Google selection. You can change visibility and reminders independently below. Your primary writable calendar is selected for new events by default." />
             <Each of={discoveryChoices()} key={(source) => String(source.id)}>
               {(source) => (
-                <SettingRow title={String(source().name || source().id)} description={source().readOnly === true ? "Read-only" : ""}>
+                <SettingRow compact title={String(source().name || source().id)} description={source().readOnly === true ? "Read-only" : ""}>
                   <Checkbox testID="calendar-discovered-toggle" label="" accessibilityLabel={"Show " + String(source().name || source().id)}
                     checked={source().enabled === true} onChange={(e) => controller.chooseDiscovered(source().id, e.checked)} />
                 </SettingRow>
@@ -376,9 +391,9 @@ export function CalendarSettings(props: CalendarSettingsProps = {}) {
           <Hint testID="calendar-settings-result" tone={result().ok ? "default" : "danger"} text={result().text} />
         </If>
 
-        <SettingRow testID="calendar-unified-view-row" title="Unified calendar view"
+        <SettingRow compact testID="calendar-unified-view-row" title="Unified calendar view"
           description="Show every account together instead of following the current mailbox.">
-          <Checkbox testID="calendar-unified-view" label="" accessibilityLabel="Unified calendar view"
+          <Switch testID="calendar-unified-view" label="" accessibilityLabel="Unified calendar view"
             checked={calendarSettings.unified()} onChange={(e) => calendarSettings.set("unifiedCalendarView", e.checked)} />
         </SettingRow>
 
@@ -443,9 +458,9 @@ export function CalendarSettings(props: CalendarSettingsProps = {}) {
 
       <If when={BACKEND.canGoogle && reminderSources().length > 0}>
         <SettingSection title="Reminders">
-          <SettingRow testID="calendar-reminders-enabled-row" title="Desktop reminders"
+          <SettingRow compact testID="calendar-reminders-enabled-row" title="Desktop reminders"
             description="Shown while Omamail is running, even with its window closed. Google calendars only.">
-            <Checkbox testID="calendar-reminders-enabled" label="" accessibilityLabel="Desktop reminders"
+            <Switch testID="calendar-reminders-enabled" label="" accessibilityLabel="Desktop reminders"
               checked={calendarSettings.remindersEnabled()} onChange={(e) => calendarSettings.set("calendarRemindersEnabled", e.checked)} />
           </SettingRow>
           <If when={calendarSettings.remindersEnabled()}>

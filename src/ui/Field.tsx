@@ -12,6 +12,15 @@ import { cx, TYPE } from "./tokens";
 /** The label of the Field around a control, if any (a function, so it stays live). */
 export const FieldLabel = context<(() => string) | null>(null);
 
+/** Which edge of its trigger a popup lines up with: a control at a row's end
+ * (a settings row) opens its list flush with that end, not running past it. */
+export const PopupAlign = context<"start" | "end">("start");
+
+/** Whether a control takes its column's whole width (a settings row whose
+ * control sits under the words): a select and a segmented control fill it
+ * instead of hugging their labels. A function, so it stays live. */
+export const ControlFill = context<() => boolean>(() => false);
+
 export interface FieldProps {
   /** The label above the control. */
   label: string;
