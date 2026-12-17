@@ -23,6 +23,7 @@ const TOGGLE: &str = r#"hl.dsp.workspace.toggle_special("omamail-inbox")"#;
 struct Visibility {
     // Keep the destination of an unfinished transition to a regular window.
     destination: Option<String>,
+    mail_was_floating: bool,
     dismissed: bool,
     dismissal_generation: u64,
 }
@@ -36,11 +37,13 @@ impl Visibility {
 
 static VISIBILITY: Mutex<Visibility> = Mutex::new(Visibility {
     destination: None,
+    mail_was_floating: false,
     dismissed: false,
     dismissal_generation: 0,
 });
 static BROWSER_LAUNCH: Mutex<()> = Mutex::new(());
-static BROWSER: Mutex<Option<Companion>> = Mutex::new(None);
+static BROWSER: Mutex<Vec<Companion>> = Mutex::new(Vec::new());
+static BOOTSTRAPS: Mutex<Vec<Companion>> = Mutex::new(Vec::new());
 static QUITTING: AtomicBool = AtomicBool::new(false);
 
 pub(super) fn supported() -> bool {
@@ -169,17 +172,28 @@ fn move_window(client: &Value, destination: &str) -> Result<String, &'static str
     ))
 }
 
-fn place(client: &Value) -> Result<(), &'static str> {
+fn float_window(client: &Value, floating: bool) -> Result<String, &'static str> {
+    let address = address(client).ok_or("workspace_window_missing")?;
+    let action = if floating { "on" } else { "off" };
+    Ok(format!(
+        r#"hl.dsp.window.float({{ action = "{action}", window = "address:{address}" }})"#
+    ))
+}
+
+fn placement_actions(client: &Value, was_floating: &mut bool) -> Result<Vec<String>, &'static str> {
     let mut actions = Vec::new();
     if !belongs(client) {
+        *was_floating = client["floating"] == true;
         actions.push(move_window(client, WORKSPACE)?);
     }
     if client["floating"] == true {
-        let address = address(client).ok_or("workspace_window_missing")?;
-        actions.push(format!(
-            r#"hl.dsp.window.float({{ action = "off", window = "address:{address}" }})"#
-        ));
+        actions.push(float_window(client, false)?);
     }
+    Ok(actions)
+}
+
+fn place(client: &Value, was_floating: &mut bool) -> Result<(), &'static str> {
+    let actions = placement_actions(client, was_floating)?;
     if actions.is_empty() {
         Ok(())
     } else {
@@ -209,7 +223,7 @@ pub(super) fn present(drop_down: bool) -> Result<&'static str, &'static str> {
     let mut visibility = VISIBILITY.lock().map_err(|_| "workspace_unavailable")?;
     let mut client = wait_client(is_mail, 3)?;
     if !drop_down || visibility.destination.is_some() {
-        switch_to_window(&client, &mut visibility.destination)?;
+        switch_to_window(&client, &mut visibility)?;
         if !drop_down {
             // Wayland may ignore GTK activation without a token. If Hyprland
             // cannot raise the window, the caller still asks GTK to do so.
@@ -222,15 +236,19 @@ pub(super) fn present(drop_down: bool) -> Result<&'static str, &'static str> {
     let monitors = array(&monitors)?;
     let visible = visible_monitor(monitors);
     let was_placed = belongs(&client);
-    place(&client)?;
+    place(&client, &mut visibility.mail_was_floating)?;
     if (visible.is_none() || was_placed)
         && let Err(error) = toggle(visible)
     {
-        if !was_placed
-            && let Some(workspace) = workspace_selector(&client["workspace"])
-            && let Ok(action) = move_window(&client, &workspace)
-        {
-            let _ = dispatch(&[action]);
+        if !was_placed && let Some(workspace) = workspace_selector(&client["workspace"]) {
+            // The original client snapshot predates the move into the special
+            // workspace. Roll back by address and restore the old float state.
+            let restored = move_window(&client, &workspace)
+                .and_then(|action| dispatch(&[action]))
+                .and_then(|()| restore_float(&client, visibility.mail_was_floating));
+            if restored.is_ok() {
+                visibility.mail_was_floating = false;
+            }
         }
         return Err(error);
     }
@@ -243,28 +261,32 @@ pub(super) fn present(drop_down: bool) -> Result<&'static str, &'static str> {
     }
 }
 
-fn switch_to_window(
-    client: &Value,
-    pending_destination: &mut Option<String>,
-) -> Result<(), &'static str> {
+fn switch_to_window(client: &Value, visibility: &mut Visibility) -> Result<(), &'static str> {
     let in_workspace = belongs(client);
-    if pending_destination.is_none() && in_workspace {
+    if visibility.destination.is_none() && in_workspace {
         let monitors = query("monitors")?;
-        *pending_destination =
+        visibility.destination =
             Some(regular_workspace(array(&monitors)?).ok_or("workspace_unavailable")?);
     }
-    let Some(destination) = pending_destination.as_deref() else {
+    let Some(destination) = visibility.destination.as_deref() else {
+        if visibility.mail_was_floating {
+            restore_float(client, true)?;
+            visibility.mail_was_floating = false;
+        }
+        release_companions(None)?;
         return Ok(());
     };
     if in_workspace {
         dispatch(&[move_window(client, destination)?])?;
     }
+    restore_float(client, visibility.mail_was_floating)?;
+    visibility.mail_was_floating = false;
     let monitors = query("monitors")?;
     if let Some(monitor) = visible_monitor(array(&monitors)?) {
         toggle(Some(monitor))?;
     }
-    release_companion(Some(destination))?;
-    *pending_destination = None;
+    release_companions(Some(destination))?;
+    visibility.destination = None;
     Ok(())
 }
 
@@ -309,19 +331,22 @@ const BROWSERS: [Browser; 3] = [
 struct Companion {
     desktop: &'static str,
     title: String,
+    was_floating: bool,
 }
 
 impl Companion {
+    fn has_title(&self, value: &Value) -> bool {
+        value.as_str().is_some_and(|title| {
+            title == self.title
+                || title
+                    .strip_prefix(&self.title)
+                    .is_some_and(|suffix| suffix.starts_with(" - "))
+        })
+    }
+
     fn matches(&self, client: &Value) -> bool {
         address(client).is_some()
-            && ["initialTitle", "title"].iter().any(|key| {
-                client[*key].as_str().is_some_and(|title| {
-                    title == self.title
-                        || title
-                            .strip_prefix(&self.title)
-                            .is_some_and(|suffix| suffix.starts_with(" - "))
-                })
-            })
+            && (self.has_title(&client["initialTitle"]) || self.has_title(&client["title"]))
     }
 }
 
@@ -340,8 +365,8 @@ fn browser_title() -> Result<String, &'static str> {
 }
 
 fn browser_spawn(browser: &Browser, title: &str) -> Result<(), &'static str> {
-    // A titled bootstrap page lets Hyprland identify the new window even
-    // before Chromium displays its custom window name.
+    // A titled neutral page identifies the browser instance selected by its
+    // ordinary launcher, without passing the mail link on the command line.
     let bootstrap = format!(
         "data:text/html,%3Ctitle%3E{}%3C%2Ftitle%3E",
         title.replace(' ', "%20")
@@ -350,9 +375,9 @@ fn browser_spawn(browser: &Browser, title: &str) -> Result<(), &'static str> {
         let mut command = Command::new(executable);
         // The long-lived browser process can keep this command line.
         if let Ok(mut child) = command
-            .arg("--new-window")
-            .arg(format!("--window-name={title}"))
-            .args(["--", &bootstrap])
+            // The temporary app window has no tab strip or address bar and
+            // keeps the page's actual title, so we can dispose of it safely.
+            .arg(format!("--app={bootstrap}"))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -432,10 +457,19 @@ fn browser_stream(pid: u32) -> Result<UnixStream, &'static str> {
 }
 
 // Chromium's POSIX ProcessSingleton accepts a NUL-delimited command line.
-fn send_browser_link(mut stream: UnixStream, url: &str) -> Result<(), &'static str> {
+fn send_browser_link(
+    mut stream: UnixStream,
+    title: &str,
+    url: &str,
+    monitors: &Value,
+) -> Result<(), &'static str> {
     const ERROR: &str = "workspace_browser_unavailable";
+    if visible_monitor(array(monitors)?).is_none() {
+        return Err(ERROR);
+    }
     const TIMEOUT: Option<Duration> = Some(Duration::from_secs(2));
-    let mut message = b"START\0/\0browser\0--\0".to_vec();
+    let mut message =
+        format!("START\0/\0browser\0--new-window\0--window-name={title}\0--\0").into_bytes();
     message.extend_from_slice(url.as_bytes());
     if message.len() > 32 * 1024 {
         return Err(ERROR);
@@ -478,38 +512,75 @@ fn focus_window(window: &Value) -> Result<(), &'static str> {
     )])
 }
 
-fn focus_browser(window: &Value) -> Result<(), &'static str> {
-    let address = address(window).ok_or("workspace_window_missing")?;
-    focus_window(window)?;
-    let deadline = Instant::now() + Duration::from_secs(1);
-    while query("activewindow")?["address"] != address {
-        if Instant::now() >= deadline {
-            return Err("workspace_browser_unavailable");
-        }
-        sleep(Duration::from_millis(50));
-    }
-    Ok(())
-}
-
-fn deliver_link(window: &Value, url: &str) -> Result<(), &'static str> {
-    let stream = browser_stream(window_pid(window)?)?;
-    focus_browser(window)?;
-    send_browser_link(stream, url)
-}
-
 fn mail_in_workspace(clients: &[Value]) -> bool {
     clients
         .iter()
         .any(|client| is_mail(client) && belongs(client))
 }
 
-fn release_window(window: &Value, destination: Option<&str>) -> Result<(), &'static str> {
-    if let Some(destination) = destination {
-        return dispatch(&[move_window(window, destination)?]);
+fn restore_float(client: &Value, was_floating: bool) -> Result<(), &'static str> {
+    if was_floating {
+        dispatch(&[float_window(client, true)?])?;
     }
-    let monitors = query("monitors")?;
-    let workspace = regular_workspace(array(&monitors)?).ok_or("workspace_unavailable")?;
-    dispatch(&[move_window(window, &workspace)?])
+    Ok(())
+}
+
+fn return_window(
+    window: &Value,
+    destination: Option<&str>,
+    was_floating: bool,
+) -> Result<(), &'static str> {
+    if belongs(window) {
+        let workspace;
+        let destination = if let Some(destination) = destination {
+            destination
+        } else {
+            let monitors = query("monitors")?;
+            workspace = regular_workspace(array(&monitors)?).ok_or("workspace_unavailable")?;
+            workspace.as_str()
+        };
+        dispatch(&[move_window(window, destination)?])?;
+    }
+    restore_float(window, was_floating)
+}
+
+fn require_visible_inbox() -> Result<(), &'static str> {
+    if visible_monitor(array(&query("monitors")?)?).is_none() {
+        return Err("workspace_browser_unavailable");
+    }
+    Ok(())
+}
+
+/// Retire only the synthetic app window, whose page title still identifies
+/// it. Keep unresolved entries for a later launch or shutdown to try again.
+fn cleanup_bootstraps() -> Result<(), &'static str> {
+    let mut pending = BOOTSTRAPS.lock().map_err(|_| "workspace_unavailable")?;
+    if pending.is_empty() {
+        return Ok(());
+    }
+    let clients = query("clients")?;
+    let clients = array(&clients)?;
+    let mut failure = None;
+    pending.retain(|bootstrap| {
+        let Some(window) = clients.iter().find(|client| bootstrap.matches(client)) else {
+            return true;
+        };
+        if !bootstrap.has_title(&window["title"]) {
+            // Someone navigated away from our bootstrap. Leave their window.
+            return false;
+        }
+        let selector = address(window).expect("matched window has an address");
+        match dispatch(&[format!(
+            r#"hl.dsp.window.close({{ window = "address:{selector}" }})"#
+        )]) {
+            Ok(()) => false,
+            Err(error) => {
+                failure.get_or_insert(error);
+                true
+            }
+        }
+    });
+    failure.map_or(Ok(()), Err)
 }
 
 fn link_visibility(
@@ -537,80 +608,110 @@ pub(super) fn open_link(url: &str) -> Result<bool, &'static str> {
         visibility.dismissal_generation
     };
     let _launch = BROWSER_LAUNCH.lock().map_err(|_| "workspace_unavailable")?;
-    if QUITTING.load(Ordering::Relaxed) {
-        return Err("workspace_unavailable");
-    }
-    if !mail_in_workspace(array(&query("clients")?)?) {
-        let _visibility = link_visibility(dismissal_generation)?;
-        return Ok(false);
-    }
+    let _ = cleanup_bootstraps();
     let desktop = output("omarchy-cmd-default-browser", &[])
         .or_else(|_| output("xdg-settings", &["get", "default-web-browser"]))?;
-    let (companion, previous) = {
-        // Keep the dismissal check and the launch under the same lock. The
-        // default-browser lookup and the wait for a new window run outside it.
+    let (browser, existing, bootstrap) = {
         let _visibility = link_visibility(dismissal_generation)?;
-        let current = query("clients")?;
-        let current = array(&current)?;
-        if !mail_in_workspace(current) {
+        let clients = query("clients")?;
+        let clients = array(&clients)?;
+        if !mail_in_workspace(clients) {
             return Ok(false);
         }
+        require_visible_inbox()?;
         let Some(browser) = BROWSERS
             .iter()
             .find(|browser| browser.desktop == desktop.trim())
         else {
             return Ok(false);
         };
-        let previous_companion = BROWSER.lock().map_err(|_| "workspace_unavailable")?.clone();
-        if let Some(previous) = previous_companion
-            && let Some(window) = current
-                .iter()
-                .find(|client| belongs(client) && previous.matches(client))
-        {
-            if previous.desktop == browser.desktop {
-                // Chromium uses the profile of the window that takes focus.
-                deliver_link(window, url)?;
-                return Ok(true);
-            }
-            release_window(window, None)?;
-            *BROWSER.lock().map_err(|_| "workspace_unavailable")? = None;
-        }
-        let companion = Companion {
+        let mut companions = BROWSER.lock().map_err(|_| "workspace_unavailable")?;
+        companions.retain(|companion| clients.iter().any(|client| companion.matches(client)));
+        let existing = companions
+            .iter()
+            .rev()
+            .filter(|companion| companion.desktop == browser.desktop)
+            .find_map(|companion| {
+                clients
+                    .iter()
+                    .find(|client| companion.matches(client) && belongs(client))
+            })
+            .cloned();
+        let bootstrap = if existing.is_none() {
+            let bootstrap = Companion {
+                desktop: browser.desktop,
+                title: browser_title()?,
+                was_floating: false,
+            };
+            browser_spawn(browser, &bootstrap.title)?;
+            BOOTSTRAPS
+                .lock()
+                .map_err(|_| "workspace_unavailable")?
+                .push(bootstrap.clone());
+            Some(bootstrap)
+        } else {
+            None
+        };
+        (browser, existing, bootstrap)
+    };
+    let result = (|| {
+        let temporary = if let Some(bootstrap) = bootstrap {
+            Some(wait_client(|client| bootstrap.matches(client), 7)?)
+        } else {
+            None
+        };
+        let peer = existing
+            .as_ref()
+            .or(temporary.as_ref())
+            .ok_or("workspace_window_missing")?;
+        let pid = window_pid(peer)?;
+        let mut companion = Companion {
             desktop: browser.desktop,
             title: browser_title()?,
+            was_floating: false,
         };
-        let previous = current
-            .iter()
-            .filter_map(address)
-            .map(str::to_owned)
-            .collect::<Vec<_>>();
-        browser_spawn(browser, &companion.title)?;
-        (companion, previous)
-    };
-    let window = wait_client(
-        |client| {
-            companion.matches(client)
-                && !address(client).is_some_and(|a| previous.iter().any(|old| old == a))
-        },
-        7,
-    )?;
-    let visibility = VISIBILITY.lock().map_err(|_| "workspace_unavailable")?;
-    let accompany =
-        !QUITTING.load(Ordering::Relaxed) && mail_in_workspace(array(&query("clients")?)?);
-    if accompany {
-        *BROWSER.lock().map_err(|_| "workspace_unavailable")? = Some(companion);
-        place(&window)?;
-    } else if belongs(&window) {
-        release_window(&window, visibility.destination.as_deref())?;
-    }
-    if visibility.dismissal_generation != dismissal_generation
-        || (accompany && visible_monitor(array(&query("monitors")?)?).is_none())
-    {
-        // A dismissal while the browser was starting wins over taking focus.
-        return Err("workspace_browser_unavailable");
-    }
-    deliver_link(&window, url)?;
-    Ok(true)
+        {
+            let _visibility = link_visibility(dismissal_generation)?;
+            if !mail_in_workspace(array(&query("clients")?)?) {
+                return Err("workspace_browser_unavailable");
+            }
+            let stream = browser_stream(pid)?;
+            // The singleton acknowledges process-level requests. Asking for a
+            // named new window makes the destination independent of focus.
+            send_browser_link(stream, &companion.title, url, &query("monitors")?)?;
+        }
+        let window = wait_client(
+            |client| companion.matches(client) && window_pid(client) == Ok(pid),
+            7,
+        )?;
+        let visibility = VISIBILITY.lock().map_err(|_| "workspace_unavailable")?;
+        if !QUITTING.load(Ordering::Relaxed) && mail_in_workspace(array(&query("clients")?)?) {
+            // Moving without following keeps a workspace hidden if the
+            // person dismissed it while Chromium was mapping the window.
+            companion.was_floating = window["floating"] == true;
+            let placed = place(&window, &mut companion.was_floating);
+            BROWSER
+                .lock()
+                .map_err(|_| "workspace_unavailable")?
+                .push(companion);
+            placed?;
+        } else if belongs(&window) {
+            // A window can map directly into the special workspace as a
+            // normal-window transition or application quit is in progress.
+            if let Err(error) = return_window(&window, visibility.destination.as_deref(), false) {
+                BROWSER
+                    .lock()
+                    .map_err(|_| "workspace_unavailable")?
+                    .push(companion);
+                return Err(error);
+            }
+        }
+        Ok(true)
+    })();
+    // Cleanup is independent of the delivery result. If it fails, save the
+    // pending bootstrap for another launch or shutdown; never retry the URL.
+    let _ = cleanup_bootstraps();
+    result
 }
 
 pub(super) fn release() -> Result<bool, &'static str> {
@@ -619,23 +720,32 @@ pub(super) fn release() -> Result<bool, &'static str> {
     // take this lock inside the visibility lock used by present and hide.
     let _launch = BROWSER_LAUNCH.lock().map_err(|_| "workspace_unavailable")?;
     let visibility = VISIBILITY.lock().map_err(|_| "workspace_unavailable")?;
-    release_companion(visibility.destination.as_deref())
+    let released = release_companions(visibility.destination.as_deref());
+    let cleaned = cleanup_bootstraps();
+    released.and_then(|released| cleaned.map(|()| released))
 }
 
-fn release_companion(destination: Option<&str>) -> Result<bool, &'static str> {
+fn release_companions(destination: Option<&str>) -> Result<bool, &'static str> {
     let mut own = BROWSER.lock().map_err(|_| "workspace_unavailable")?;
-    let Some(companion) = own.as_ref() else {
+    if own.is_empty() {
         return Ok(false);
-    };
-    let clients = query("clients")?;
-    if let Some(window) = array(&clients)?
-        .iter()
-        .find(|client| belongs(client) && companion.matches(client))
-    {
-        release_window(window, destination)?;
     }
-    *own = None;
-    Ok(true)
+    let clients = query("clients")?;
+    let clients = array(&clients)?;
+    let mut failure = None;
+    own.retain(|companion| {
+        let Some(window) = clients.iter().find(|client| companion.matches(client)) else {
+            return false;
+        };
+        match return_window(window, destination, companion.was_floating) {
+            Ok(()) => false,
+            Err(error) => {
+                failure.get_or_insert(error);
+                true
+            }
+        }
+    });
+    failure.map_or(Ok(true), Err)
 }
 
 #[cfg(test)]
@@ -691,6 +801,36 @@ mod tests {
     }
 
     #[test]
+    fn entering_and_reopening_remember_the_original_float_state() {
+        let normal =
+            serde_json::json!({"address": "0x1", "floating": true, "workspace": {"name": "1"}});
+        let tiled = serde_json::json!({"address": "0x1", "floating": false, "workspace": {"name": WORKSPACE}});
+        let mut was_floating = false;
+        let actions = placement_actions(&normal, &mut was_floating).unwrap();
+        assert_eq!(
+            actions,
+            [
+                r#"hl.dsp.window.move({ workspace = "special:omamail-inbox", follow = false, window = "address:0x1" })"#,
+                r#"hl.dsp.window.float({ action = "off", window = "address:0x1" })"#,
+            ]
+        );
+        assert!(was_floating);
+        assert!(
+            placement_actions(&tiled, &mut was_floating)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            was_floating,
+            "reopening the now-tiled inbox must preserve its original float state"
+        );
+        assert_eq!(
+            float_window(&tiled, true).unwrap(),
+            r#"hl.dsp.window.float({ action = "on", window = "address:0x1" })"#
+        );
+    }
+
+    #[test]
     fn named_workspace_cannot_escape_the_lua_string() {
         let client = serde_json::json!({"address": "0x1"});
         assert_eq!(
@@ -716,6 +856,7 @@ mod tests {
         let browser = Companion {
             title: "Omamail probe".into(),
             desktop: "brave-browser.desktop",
+            was_floating: false,
         };
         assert!(browser.matches(&serde_json::json!({
             "address": "0x1",
@@ -741,6 +882,13 @@ mod tests {
             let (mut rejected, _) = listener.accept().unwrap();
             assert_eq!(rejected.read(&mut [0]).unwrap(), 0);
 
+            let (mut hidden, _) = listener.accept().unwrap();
+            assert_eq!(
+                hidden.read(&mut [0]).unwrap(),
+                0,
+                "hidden workspace sends no URL"
+            );
+
             let (mut accepted, _) = listener.accept().unwrap();
             let mut message = Vec::new();
             accepted.read_to_end(&mut message).unwrap();
@@ -749,8 +897,15 @@ mod tests {
         });
         let url = "https://example.org/reset?token=synthetic-test";
         assert!(connect_browser(&socket, 0).is_none());
+        let hidden = serde_json::json!([{"specialWorkspace": {"name": ""}}]);
+        let visible = serde_json::json!([{"specialWorkspace": {"name": WORKSPACE}}]);
         let stream = connect_browser(&socket, std::process::id()).unwrap();
-        send_browser_link(stream, url).unwrap();
+        assert_eq!(
+            send_browser_link(stream, "Omamail probe", url, &hidden),
+            Err("workspace_browser_unavailable")
+        );
+        let stream = connect_browser(&socket, std::process::id()).unwrap();
+        send_browser_link(stream, "Omamail probe", url, &visible).unwrap();
         let received = receiver.join().unwrap();
         std::fs::remove_dir_all(directory).unwrap();
         assert_eq!(
@@ -758,7 +913,13 @@ mod tests {
                 .split(|byte| *byte == 0)
                 .skip(2)
                 .collect::<Vec<_>>(),
-            [b"browser".as_slice(), b"--", url.as_bytes()]
+            [
+                b"browser".as_slice(),
+                b"--new-window",
+                b"--window-name=Omamail probe",
+                b"--",
+                url.as_bytes()
+            ]
         );
     }
 

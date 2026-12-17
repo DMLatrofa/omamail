@@ -91,7 +91,7 @@ impl InboxWorkspace {
         Ok(false)
     }
 
-    /// Returns the companion browser to a regular workspace when Omamail quits.
+    /// Returns the companion browser windows to a regular workspace when Omamail quits.
     pub async fn release() -> Result<bool, String> {
         #[cfg(target_os = "linux")]
         if Self::supported() {
