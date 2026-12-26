@@ -166,6 +166,39 @@ test("a one-click POST that fails says why and offers the list's page next", asy
   await app.waitFor("text:The unsubscribe page is open in your browser");
 });
 
+test("the drop-down opens a confirmed unsubscribe page beside the message", async () => {
+  const links: string[] = [];
+  const resource = {
+    ...RESOURCE,
+    payload: { headers: [{ name: "List-Unsubscribe", value: "<https://lists.example.com/leave>" }] },
+  };
+  const app = await open("./testing/ReaderHarness.tsx", {
+    platform: "linux", storage: { "harness.dropDown": "1" },
+    modules: {
+      "omamail-native": {
+        ...backend([], resource)["omamail-native"],
+        "InboxWorkspace.supported": true,
+        "InboxWorkspace.present": () => "shown",
+        "InboxWorkspace.openLink": (url: string) => {
+          links.push(url);
+          return true;
+        },
+      },
+    },
+  });
+  await app.waitFor("text:Unsubscribe...");
+  app.onDialog((dialog) => dialog.buttons.find((b) => b !== "Open link") ?? null);
+  await app.press("text:Unsubscribe...");
+  await app.waitUntil(() => app.dialogs().length === 1);
+  expect(app.dialogs()[0].message).toBe("https://lists.example.com/leave");
+  expect(links).toEqual([]);
+  app.onDialog(() => "Open link");
+  await app.press("text:Unsubscribe...");
+  await app.waitFor("text:The unsubscribe page is open in your browser");
+  expect(links).toEqual(["https://lists.example.com/leave"]);
+  expect(app.openedUrls()).toEqual([]);
+});
+
 test("attachments fold under their count", async () => {
   const { app } = await openReader();
   await app.press("text:1 attachment · Show");

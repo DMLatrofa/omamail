@@ -175,6 +175,7 @@ test("a dismissed inbox does not delegate its pending link to the system browser
   await app.waitFor("text:System browser opened");
   await app.press("id:drop-down-cancel-fallback");
   await app.waitFor("text:System browser skipped");
+  expect(app.openedUrls()).toEqual(["https://example.org/"]);
 });
 
 test("closing the keyboard reference hands the focus back", async () => {

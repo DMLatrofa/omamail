@@ -8,6 +8,7 @@
 import { mount, signal, Storage } from "nsh";
 import { Window } from "nsh/desktop";
 import { app } from "../../../app/store";
+import { presentInbox } from "../../../shell/dropDown";
 import { Omarchy } from "../../../ui";
 import { MovePicker } from "../../mailbox";
 import { verifyM365Account } from "../../../mail/providers/m365-check";
@@ -18,7 +19,8 @@ mount(() => {
   Omarchy.followSystem();
   const compact = signal(false);
   void Storage.getItem("harness.compact").then((v) => compact.set(v === "1"));
-  void Storage.getItem("harness.provider").then((provider) => {
+  void Storage.getItem("harness.provider").then(async (provider) => {
+    if (await Storage.getItem("harness.dropDown") === "1") await presentInbox("Drop-down");
     app.setAccounts([{ id: "jane@example.com", email: "jane@example.com", provider: provider || "gmail", label: "Jane" }]);
     app.openAccount("jane@example.com");
     app.select("m1");

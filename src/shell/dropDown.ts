@@ -1,3 +1,4 @@
+import { openUrl, type OpenUrlResult } from "nsh";
 import { InboxWorkspace } from "omamail-native";
 import type { OpeningMode } from "./launchSource";
 
@@ -68,14 +69,12 @@ async function hideInbox(): Promise<InboxDismissal> {
   }
 }
 
-export async function openInboxLink<T>(
-  url: string,
-  openWithSystem: (url: string) => Promise<T>,
-): Promise<T | undefined> {
+/** A dismissed inbox cancels a pending handoff. Only a completed launch reports opened. */
+export async function openInboxLink(url: string): Promise<OpenUrlResult | undefined> {
   if (quitting) throw new Error("Omamail is quitting");
-  if (!inWorkspace) return openWithSystem(url);
+  if (!inWorkspace) return openUrl(url);
   const dismissal = dismissals;
-  if (await InboxWorkspace.openLink(url)) return;
+  if (await InboxWorkspace.openLink(url)) return { opened: true };
   // A dismissal may be queued while the native result or an earlier
   // placement is still pending. Give those commands a chance to finish.
   let queued: Promise<void>;
@@ -84,7 +83,7 @@ export async function openInboxLink<T>(
     await queued;
   } while (queued !== placement);
   if (quitting || dismissals !== dismissal) return;
-  return openWithSystem(url);
+  return openUrl(url);
 }
 
 export async function releaseCompanion(): Promise<void> {

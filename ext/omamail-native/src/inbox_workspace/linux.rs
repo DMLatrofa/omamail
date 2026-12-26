@@ -8,7 +8,7 @@ use std::{
         fd::AsRawFd,
         unix::{ffi::OsStrExt, fs::MetadataExt, net::UnixStream},
     },
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{
         Mutex, OnceLock,
@@ -24,13 +24,11 @@ struct Visibility {
     // Keep the destination of an unfinished transition to a regular window.
     destination: Option<String>,
     mail_was_floating: bool,
-    dismissed: bool,
     dismissal_generation: u64,
 }
 
 impl Visibility {
     fn dismiss(&mut self) {
-        self.dismissed = true;
         self.dismissal_generation = self.dismissal_generation.wrapping_add(1);
     }
 }
@@ -38,7 +36,6 @@ impl Visibility {
 static VISIBILITY: Mutex<Visibility> = Mutex::new(Visibility {
     destination: None,
     mail_was_floating: false,
-    dismissed: false,
     dismissal_generation: 0,
 });
 static BROWSER_LAUNCH: Mutex<()> = Mutex::new(());
@@ -256,7 +253,6 @@ pub(super) fn present(drop_down: bool) -> Result<&'static str, &'static str> {
         visibility.dismiss();
         Ok("hidden")
     } else {
-        visibility.dismissed = false;
         Ok("shown")
     }
 }
@@ -307,34 +303,98 @@ pub(super) fn hide() -> Result<bool, &'static str> {
     Ok(true)
 }
 
-struct Browser {
-    desktop: &'static str,
-    commands: &'static [&'static str],
+// A desktop ID alone does not identify a browser profile. A user's entry
+// can shadow the stock one with a wrapper or extra flags. Only use direct
+// handoff for known launchers. Let the system handle everything else.
+fn browser_command() -> Option<&'static str> {
+    let desktop = output("omarchy-cmd-default-browser", &[])
+        .or_else(|_| output("xdg-settings", &["get", "default-web-browser"]))
+        .ok()?;
+    let desktop = desktop.trim();
+    let commands: &[&'static str] = match desktop {
+        "brave-browser.desktop" => &[
+            "brave",
+            "brave-browser",
+            "/usr/bin/brave",
+            "/usr/bin/brave-browser",
+        ],
+        "chromium.desktop" => &["chromium", "/usr/bin/chromium"],
+        "google-chrome.desktop" => &[
+            "google-chrome-stable",
+            "google-chrome",
+            "/usr/bin/google-chrome-stable",
+            "/usr/bin/google-chrome",
+        ],
+        _ => return None,
+    };
+    let env = |name| std::env::var_os(name).filter(|value| !value.is_empty());
+    let home = env("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| env("HOME").map(|home| PathBuf::from(home).join(".local/share")))?;
+    let dirs = env("XDG_DATA_DIRS").unwrap_or_else(|| "/usr/local/share:/usr/share".into());
+    for root in std::iter::once(home).chain(std::env::split_paths(&dirs)) {
+        if !root.is_absolute() {
+            continue;
+        }
+        let path = root.join("applications").join(desktop);
+        match std::fs::metadata(&path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Ok(meta) if meta.is_file() && meta.len() <= 128 * 1024 => {}
+            _ => return None,
+        }
+        let entry = std::fs::read_to_string(path).ok()?;
+        return stock_launcher(&entry, commands);
+    }
+    None
 }
 
-const BROWSERS: [Browser; 3] = [
-    Browser {
-        desktop: "brave-browser.desktop",
-        commands: &["brave", "brave-browser"],
-    },
-    Browser {
-        desktop: "chromium.desktop",
-        commands: &["chromium"],
-    },
-    Browser {
-        desktop: "google-chrome.desktop",
-        commands: &["google-chrome-stable", "google-chrome"],
-    },
-];
+fn stock_launcher(entry: &str, commands: &[&'static str]) -> Option<&'static str> {
+    let mut command = None;
+    let mut main = false;
+    for line in entry.lines().map(str::trim) {
+        if line.starts_with('[') {
+            main = line == "[Desktop Entry]";
+        } else if main && let Some((key, value)) = line.split_once('=') {
+            match key.trim() {
+                "Hidden" | "DBusActivatable" if value.trim() != "false" => return None,
+                "Exec" => {
+                    let mut fields = value.split_ascii_whitespace();
+                    let name = fields.next()?;
+                    if command.is_some()
+                        || !matches!(fields.next(), Some("%u" | "%U"))
+                        || fields.next().is_some()
+                    {
+                        return None;
+                    }
+                    command = Some(
+                        commands
+                            .iter()
+                            .copied()
+                            .find(|candidate| *candidate == name)?,
+                    );
+                }
+                _ => {}
+            }
+        }
+    }
+    command
+}
 
 #[derive(Clone)]
 struct Companion {
-    desktop: &'static str,
+    command: &'static str,
     title: String,
+    pid: Option<u32>,
+    pending_until: Option<Instant>,
     was_floating: bool,
 }
 
 impl Companion {
+    fn pending(&self) -> bool {
+        self.pending_until
+            .is_some_and(|deadline| Instant::now() < deadline)
+    }
+
     fn has_title(&self, value: &Value) -> bool {
         value.as_str().is_some_and(|title| {
             title == self.title
@@ -346,6 +406,7 @@ impl Companion {
 
     fn matches(&self, client: &Value) -> bool {
         address(client).is_some()
+            && self.pid.is_none_or(|pid| window_pid(client) == Ok(pid))
             && (self.has_title(&client["initialTitle"]) || self.has_title(&client["title"]))
     }
 }
@@ -364,32 +425,26 @@ fn browser_title() -> Result<String, &'static str> {
     ))
 }
 
-fn browser_spawn(browser: &Browser, title: &str) -> Result<(), &'static str> {
+fn browser_spawn(executable: &'static str, title: &str) -> Result<(), &'static str> {
     // A titled neutral page identifies the browser instance selected by its
     // ordinary launcher, without passing the mail link on the command line.
     let bootstrap = format!(
         "data:text/html,%3Ctitle%3E{}%3C%2Ftitle%3E",
         title.replace(' ', "%20")
     );
-    for executable in browser.commands {
-        let mut command = Command::new(executable);
-        // The long-lived browser process can keep this command line.
-        if let Ok(mut child) = command
-            // The temporary app window has no tab strip or address bar and
-            // keeps the page's actual title, so we can dispose of it safely.
-            .arg(format!("--app={bootstrap}"))
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-        {
-            std::thread::spawn(move || {
-                let _ = child.wait();
-            });
-            return Ok(());
-        }
-    }
-    Err("workspace_browser_unavailable")
+    // The temporary app window keeps the page's actual title, so we can
+    // dispose of it safely. The process can keep this command line.
+    let mut child = Command::new(executable)
+        .arg(format!("--app={bootstrap}"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| "workspace_browser_unavailable")?;
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
 }
 
 fn singleton_paths(table: &[u8]) -> impl Iterator<Item = &Path> {
@@ -597,21 +652,26 @@ fn link_visibility(
 }
 
 pub(super) fn open_link(url: &str) -> Result<bool, &'static str> {
+    open_link_with(url, browser_stream)
+}
+
+fn open_link_with(
+    url: &str,
+    connect: impl FnOnce(u32) -> Result<UnixStream, &'static str>,
+) -> Result<bool, &'static str> {
     if !valid_link(url) {
         return Err("workspace_invalid_link");
     }
-    let dismissal_generation = {
-        let visibility = VISIBILITY.lock().map_err(|_| "workspace_unavailable")?;
-        if visibility.dismissed {
-            return Err("workspace_browser_unavailable");
-        }
-        visibility.dismissal_generation
-    };
+    // A dismissal cancels older clicks. Hyprland can show the inbox again
+    // without calling present(), so only the compositor knows if it is visible.
+    let dismissal_generation = VISIBILITY
+        .lock()
+        .map_err(|_| "workspace_unavailable")?
+        .dismissal_generation;
     let _launch = BROWSER_LAUNCH.lock().map_err(|_| "workspace_unavailable")?;
     let _ = cleanup_bootstraps();
-    let desktop = output("omarchy-cmd-default-browser", &[])
-        .or_else(|_| output("xdg-settings", &["get", "default-web-browser"]))?;
-    let (browser, existing, bootstrap) = {
+    let command = browser_command();
+    let (command, existing, bootstrap) = {
         let _visibility = link_visibility(dismissal_generation)?;
         let clients = query("clients")?;
         let clients = array(&clients)?;
@@ -619,18 +679,17 @@ pub(super) fn open_link(url: &str) -> Result<bool, &'static str> {
             return Ok(false);
         }
         require_visible_inbox()?;
-        let Some(browser) = BROWSERS
-            .iter()
-            .find(|browser| browser.desktop == desktop.trim())
-        else {
+        let Some(command) = command else {
             return Ok(false);
         };
         let mut companions = BROWSER.lock().map_err(|_| "workspace_unavailable")?;
-        companions.retain(|companion| clients.iter().any(|client| companion.matches(client)));
+        companions.retain(|companion| {
+            companion.pending() || clients.iter().any(|client| companion.matches(client))
+        });
         let existing = companions
             .iter()
             .rev()
-            .filter(|companion| companion.desktop == browser.desktop)
+            .filter(|companion| companion.command == command)
             .find_map(|companion| {
                 clients
                     .iter()
@@ -639,11 +698,13 @@ pub(super) fn open_link(url: &str) -> Result<bool, &'static str> {
             .cloned();
         let bootstrap = if existing.is_none() {
             let bootstrap = Companion {
-                desktop: browser.desktop,
+                command,
                 title: browser_title()?,
+                pid: None,
+                pending_until: None,
                 was_floating: false,
             };
-            browser_spawn(browser, &bootstrap.title)?;
+            browser_spawn(command, &bootstrap.title)?;
             BOOTSTRAPS
                 .lock()
                 .map_err(|_| "workspace_unavailable")?
@@ -652,7 +713,7 @@ pub(super) fn open_link(url: &str) -> Result<bool, &'static str> {
         } else {
             None
         };
-        (browser, existing, bootstrap)
+        (command, existing, bootstrap)
     };
     let result = (|| {
         let temporary = if let Some(bootstrap) = bootstrap {
@@ -665,53 +726,71 @@ pub(super) fn open_link(url: &str) -> Result<bool, &'static str> {
             .or(temporary.as_ref())
             .ok_or("workspace_window_missing")?;
         let pid = window_pid(peer)?;
-        let mut companion = Companion {
-            desktop: browser.desktop,
-            title: browser_title()?,
-            was_floating: false,
-        };
-        {
+        let companion = {
             let _visibility = link_visibility(dismissal_generation)?;
             if !mail_in_workspace(array(&query("clients")?)?) {
                 return Err("workspace_browser_unavailable");
             }
-            let stream = browser_stream(pid)?;
+            let stream = connect(pid)?;
             // The singleton acknowledges process-level requests. Asking for a
             // named new window makes the destination independent of focus.
-            send_browser_link(stream, &companion.title, url, &query("monitors")?)?;
-        }
-        let window = wait_client(
-            |client| companion.matches(client) && window_pid(client) == Ok(pid),
-            7,
-        )?;
-        let visibility = VISIBILITY.lock().map_err(|_| "workspace_unavailable")?;
-        if !QUITTING.load(Ordering::Relaxed) && mail_in_workspace(array(&query("clients")?)?) {
-            // Moving without following keeps a workspace hidden if the
-            // person dismissed it while Chromium was mapping the window.
-            companion.was_floating = window["floating"] == true;
-            let placed = place(&window, &mut companion.was_floating);
+            let title = browser_title()?;
+            send_browser_link(stream, &title, url, &query("monitors")?)?;
+            // The browser owns the link now. Record its window before the
+            // first fallible compositor query so Window or Quit can recover it.
+            let companion = Companion {
+                command,
+                title,
+                pid: Some(pid),
+                pending_until: Some(Instant::now() + Duration::from_secs(BROWSER_MAP_SECONDS)),
+                was_floating: false,
+            };
             BROWSER
                 .lock()
                 .map_err(|_| "workspace_unavailable")?
-                .push(companion);
-            placed?;
-        } else if belongs(&window) {
-            // A window can map directly into the special workspace as a
-            // normal-window transition or application quit is in progress.
-            if let Err(error) = return_window(&window, visibility.destination.as_deref(), false) {
-                BROWSER
-                    .lock()
-                    .map_err(|_| "workspace_unavailable")?
-                    .push(companion);
-                return Err(error);
-            }
-        }
+                .push(companion.clone());
+            companion
+        };
+        place_companion(companion).map_err(|_| "workspace_placement_failed")?;
         Ok(true)
     })();
     // Cleanup is independent of the delivery result. If it fails, save the
     // pending bootstrap for another launch or shutdown; never retry the URL.
     let _ = cleanup_bootstraps();
     result
+}
+
+const BROWSER_MAP_SECONDS: u64 = 7;
+
+fn place_companion(companion: Companion) -> Result<(), &'static str> {
+    wait_client(|client| companion.matches(client), BROWSER_MAP_SECONDS)?;
+    let visibility = VISIBILITY.lock().map_err(|_| "workspace_unavailable")?;
+    // A concurrent switch to Window may have released the pending entry
+    // before Chromium mapped it. Use fresh positions under the same lock.
+    let clients = query("clients")?;
+    let clients = array(&clients)?;
+    let Some(window) = clients.iter().find(|client| companion.matches(client)) else {
+        return Ok(());
+    };
+    let mut own = BROWSER.lock().map_err(|_| "workspace_unavailable")?;
+    let index = own
+        .iter()
+        .position(|entry| entry.title == companion.title)
+        .unwrap_or_else(|| {
+            own.push(companion);
+            own.len() - 1
+        });
+    own[index].pending_until = None;
+    if !QUITTING.load(Ordering::Relaxed) && mail_in_workspace(clients) {
+        let tracked = &mut own[index];
+        tracked.was_floating = window["floating"] == true;
+        // Moving without following preserves an intervening dismissal.
+        place(window, &mut tracked.was_floating)?;
+    } else {
+        return_window(window, visibility.destination.as_deref(), false)?;
+        own.remove(index);
+    }
+    Ok(())
 }
 
 pub(super) fn release() -> Result<bool, &'static str> {
@@ -730,7 +809,19 @@ fn release_companions(destination: Option<&str>) -> Result<bool, &'static str> {
     if own.is_empty() {
         return Ok(false);
     }
-    let clients = query("clients")?;
+    // ACK can precede the first mapped window. Share the original deadline
+    // across all pending windows, including after a compositor outage.
+    let clients = loop {
+        let snapshot = query("clients")?;
+        let rows = array(&snapshot)?;
+        if !own
+            .iter()
+            .any(|entry| entry.pending() && !rows.iter().any(|row| entry.matches(row)))
+        {
+            break snapshot;
+        }
+        sleep(Duration::from_millis(100));
+    };
     let clients = array(&clients)?;
     let mut failure = None;
     own.retain(|companion| {
@@ -747,6 +838,9 @@ fn release_companions(destination: Option<&str>) -> Result<bool, &'static str> {
     });
     failure.map_or(Ok(true), Err)
 }
+
+#[cfg(test)]
+mod launch_tests;
 
 #[cfg(test)]
 mod tests {
@@ -855,18 +949,25 @@ mod tests {
     fn companion_identity_survives_navigation_away_from_the_bootstrap_tab() {
         let browser = Companion {
             title: "Omamail probe".into(),
-            desktop: "brave-browser.desktop",
+            command: "brave",
+            pid: Some(42),
+            pending_until: None,
             was_floating: false,
         };
         assert!(browser.matches(&serde_json::json!({
             "address": "0x1",
+            "pid": 42,
             "initialTitle": "Omamail probe - Brave",
             "title": "Read more - Brave"
         })));
         assert!(!browser.matches(&serde_json::json!({
             "address": "0x2",
+            "pid": 42,
             "initialTitle": "Omamail probe2 - Brave",
             "title": "Read more - Brave"
+        })));
+        assert!(!browser.matches(&serde_json::json!({
+            "address": "0x1", "pid": 43, "title": "Omamail probe - Brave"
         })));
     }
 

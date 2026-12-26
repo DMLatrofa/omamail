@@ -8,9 +8,9 @@ import { Shell } from "../Shell";
 mount(() => {
   const fallbackResult = signal("");
   async function openFallback(dismiss: boolean) {
-    const pending = openInboxLink("https://example.org/", async () => "System browser opened");
+    const pending = openInboxLink("https://example.org/");
     if (dismiss) await dismissInbox();
-    fallbackResult.set(await pending ?? "System browser skipped");
+    fallbackResult.set((await pending)?.opened ? "System browser opened" : "System browser skipped");
   }
   settings.preview({ openOnClick: "Drop-down" });
   void presentInbox("Drop-down");
